@@ -1,41 +1,174 @@
-name: CI
+name: Build
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only by default; only the release job writes.
+permissions:
+  contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2022, macos-14]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Install SDL build dependencies
-        if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev \
-            libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libdecor-0-dev
-
-      - name: Configure
-        run: cmake -S app -B app/build -DCMAKE_BUILD_TYPE=Release
+          sudo apt-get update -qy
+          sudo apt-get install -qy libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libdecor-0-dev
 
       - name: Build
-        run: cmake --build app/build --config Release --parallel
+        run: |
+          cmake -S app -B app/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build app/build --parallel
 
-      - name: Test (golden exports, round trips, importers, editor)
-        run: ctest --test-dir app/build -C Release --output-on-failure
+      - name: Tests (golden exports, round trips, importers, editor)
+        run: ctest --test-dir app/build --output-on-failure
+
+      # --help exits nonzero by design; the usage text shows the binary starts.
+      - name: Starts
+        run: "{ app/build/snesgss --help 2>&1 || true; } | grep -q -- -resave"
+
+      # A tarball keeps the executable bit, which artifacts lose.
+      - name: Package
+        run: tar -czf snesgss-linux-x64.tar.gz -C app/build snesgss
 
       - uses: actions/upload-artifact@v4
         with:
-          name: snesgss-${{ matrix.os }}
-          path: |
-            app/build/snesgss
-            app/build/snesgss.exe
-            app/build/Release/snesgss.exe
-            app/build/snesgss.app
+          name: snesgss-linux-x64
+          path: snesgss-linux-x64.tar.gz
+
+  windows:
+    # Cross-compiled with MinGW-w64; the tests run under Wine.
+    runs-on: ubuntu-24.04
+    env:
+      WINEDEBUG: -all
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qy
+          # -posix: the editor needs std::mutex, which the win32 thread model lacks.
+          sudo apt-get install -qy --no-install-recommends g++-mingw-w64-x86-64-posix wine wine64
+          echo "WINEPREFIX=$RUNNER_TEMP/wine" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -S app -B app/build-windows -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/app/cmake/mingw-w64.cmake"
+          cmake --build app/build-windows --parallel
+
+      # One self-contained .exe: SDL and the MinGW runtime are linked in.
+      - name: Only system DLLs
+        run: |
+          dlls=$(x86_64-w64-mingw32-objdump -p app/build-windows/snesgss.exe | sed -n 's/.*DLL Name: //p')
+          echo "$dlls"
+          if echo "$dlls" | grep -qiE 'sdl|libstdc|libgcc|winpthread'; then
+            echo "::error::snesgss.exe needs a DLL that is not part of Windows"
+            exit 1
+          fi
+
+      - name: Tests under Wine
+        run: ctest --test-dir app/build-windows --output-on-failure
+
+      - name: Package
+        run: (cd app/build-windows && zip -q ../../snesgss-windows-x64.zip snesgss.exe)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snesgss-windows-x64
+          path: snesgss-windows-x64.zip
+
+  macos:
+    # Apple Silicon and Intel, each built and tested natively. SDL is linked
+    # in statically; the app runs on macOS 11 and later.
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-26-intel, arch: x86_64 }
+      fail-fast: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S app -B app/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          cmake --build app/build --parallel
+
+      # One self-contained app: nothing outside macOS itself.
+      - name: Only system libraries
+        run: |
+          libs=$(otool -L app/build/snesgss.app/Contents/MacOS/snesgss | tail -n +2 | awk '{print $1}')
+          echo "$libs"
+          if echo "$libs" | grep -vE '^(/usr/lib/|/System/Library/)'; then
+            echo "::error::snesgss needs a library that is not part of macOS"
+            exit 1
+          fi
+
+      - name: Tests
+        run: ctest --test-dir app/build --output-on-failure
+
+      - name: Starts
+        run: "{ app/build/snesgss.app/Contents/MacOS/snesgss --help 2>&1 || true; } | grep -q -- -resave"
+
+      # ditto keeps the bundle's structure and permissions.
+      - name: Package
+        run: ditto -c -k --keepParent app/build/snesgss.app snesgss-macos-${{ matrix.arch }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snesgss-macos-${{ matrix.arch }}
+          path: snesgss-macos-${{ matrix.arch }}.zip
+
+      # A crash leaves its report here; without a Mac it is the only backtrace.
+      - name: Crash reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-crash-reports-${{ matrix.arch }}
+          path: ~/Library/Logs/DiagnosticReports/
           if-no-files-found: ignore
+
+  # Pushing a v* tag (git tag v1.44.0 && git push origin v1.44.0) publishes
+  # the builds as a GitHub Release once they pass. A tag with a hyphen
+  # (v1.44.0-rc1) makes a prerelease.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect
+        run: |
+          mkdir dist
+          for f in artifacts/*/*; do
+            base=$(basename "$f")
+            mv "$f" "dist/${base/snesgss-/snesgss-$GITHUB_REF_NAME-}"
+          done
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $prerelease \
+            --notes "The Windows .exe and the macOS apps (arm64 for Apple Silicon, x86_64 for Intel; macOS 11+) are self-contained. The builds are unsigned: on macOS, right-click the app and choose Open the first time, or run \`xattr -dr com.apple.quarantine snesgss.app\`."
