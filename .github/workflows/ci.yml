@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libdecor-0-dev
+
+      - name: Configure
+        run: cmake -S app -B app/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build app/build --config Release --parallel
+
+      - name: Test (golden exports, round trips, importers, editor)
+        run: ctest --test-dir app/build -C Release --output-on-failure
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snesgss-${{ matrix.os }}
+          path: |
+            app/build/snesgss
+            app/build/snesgss.exe
+            app/build/Release/snesgss.exe
+            app/build/snesgss.app
+          if-no-files-found: ignore
