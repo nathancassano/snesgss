@@ -1,0 +1,2 @@
+# CMake build output (cmake -S app -B app/build)
+/build/

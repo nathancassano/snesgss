@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(snesgss VERSION 1.43 LANGUAGES C CXX)
 
 # This file lives in app/ with all the code it builds; the repository root
-# holds the test projects. Configure with: cmake -S app -B build
+# holds the test projects. Configure with: cmake -S app -B app/build
 get_filename_component(SNESGSS_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
 
 set(CMAKE_CXX_STANDARD 17)

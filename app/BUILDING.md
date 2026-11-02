@@ -3,12 +3,13 @@
 The editor builds on Windows, Linux and macOS with CMake 3.16+ and a C++17
 compiler. SDL3 and Dear ImGui are downloaded at configure time (pinned
 versions, see `app/CMakeLists.txt`). The CMake project lives in `app/`;
-run the commands below from the repository root.
+run the commands below from the repository root. Build output goes in
+`app/build/`, which is ignored by git.
 
 ```sh
-cmake -S app -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake -S app -B app/build -DCMAKE_BUILD_TYPE=Release
+cmake --build app/build --parallel
+ctest --test-dir app/build --output-on-failure
 ```
 
 On Linux, SDL needs the usual development packages (ALSA/PulseAudio, X11
