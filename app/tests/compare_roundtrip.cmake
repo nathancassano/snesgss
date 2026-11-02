@@ -3,11 +3,11 @@
 get_filename_component(outdir ${OUT} DIRECTORY)
 file(MAKE_DIRECTORY ${outdir})
 
-execute_process(COMMAND ${SNESGSS} ${PROJECT} -resave ${OUT} RESULT_VARIABLE rc)
+execute_process(COMMAND ${EMULATOR} ${SNESGSS} ${PROJECT} -resave ${OUT} RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
 	message(FATAL_ERROR "snesgss resave failed (${rc})")
 endif()
-execute_process(COMMAND ${SNESGSS} ${OUT} -resave ${OUT}.2 RESULT_VARIABLE rc)
+execute_process(COMMAND ${EMULATOR} ${SNESGSS} ${OUT} -resave ${OUT}.2 RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
 	message(FATAL_ERROR "snesgss second resave failed (${rc})")
 endif()

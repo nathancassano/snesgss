@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
+
+# The oldest macOS supported; must be set before project().
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS the build runs on")
+
 project(snesgss VERSION 1.43 LANGUAGES C CXX)
 
 # This file lives in app/ with all the code it builds; the repository root
@@ -11,6 +15,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(SNESGSS_BUILD_APP "Build the SDL3 + Dear ImGui editor" ON)
 option(SNESGSS_BUILD_TESTS "Build the tests" ON)
+
+if(MINGW)
+	# One self-contained .exe: the MinGW C, C++ and thread runtimes are linked
+	# in, so it needs only DLLs that ship with Windows.
+	add_link_options(-static -static-libgcc -static-libstdc++)
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -116,11 +126,21 @@ if(SNESGSS_BUILD_APP)
 	endforeach()
 
 	file(GLOB APP_SOURCES *.cpp)
+	if(WIN32)
+		enable_language(RC)
+		list(APPEND APP_SOURCES snesgss.rc)  # icon and version information
+	endif()
 	add_executable(snesgss WIN32 MACOSX_BUNDLE ${APP_SOURCES} ${FONT_SOURCES})
 	target_include_directories(snesgss PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	target_link_libraries(snesgss PRIVATE gsscore gssaudio imgui SDL3::SDL3)
 	target_compile_options(snesgss PRIVATE ${SNESGSS_WARNINGS})
-	set_target_properties(snesgss PROPERTIES OUTPUT_NAME snesgss)
+	set_target_properties(snesgss PROPERTIES
+		OUTPUT_NAME snesgss
+		MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in
+		MACOSX_BUNDLE_BUNDLE_NAME "SNES GSS"
+		MACOSX_BUNDLE_GUI_IDENTIFIER org.snesgss.editor
+		MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+		MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
 endif()
 
 if(SNESGSS_BUILD_TESTS)

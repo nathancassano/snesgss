@@ -1,2 +1,2 @@
-# CMake build output (cmake -S app -B app/build)
-/build/
+# CMake build output: app/build (native), app/build-windows (MinGW cross build)
+/build*/

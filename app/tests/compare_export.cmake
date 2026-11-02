@@ -1,8 +1,9 @@
 # Exports PROJECT with SNESGSS into OUT and compares every file with GOLDEN.
+# EMULATOR runs the program when it was cross-compiled (wine).
 file(REMOVE_RECURSE ${OUT})
 file(MAKE_DIRECTORY ${OUT})
 
-execute_process(COMMAND ${SNESGSS} ${PROJECT} -e ${OUT} RESULT_VARIABLE rc)
+execute_process(COMMAND ${EMULATOR} ${SNESGSS} ${PROJECT} -e ${OUT} RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
 	message(FATAL_ERROR "snesgss export failed (${rc})")
 endif()

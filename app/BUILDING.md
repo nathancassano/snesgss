@@ -15,6 +15,42 @@ ctest --test-dir app/build --output-on-failure
 On Linux, SDL needs the usual development packages (ALSA/PulseAudio, X11
 and/or Wayland); the CI workflow lists them for Ubuntu.
 
+## Windows
+
+Cross-compile from Linux with MinGW-w64 (`g++-mingw-w64-x86-64-posix` on
+Debian/Ubuntu; the posix thread model is needed for `std::mutex`). The
+toolchain file must be given as an absolute path:
+
+```sh
+cmake -S app -B app/build-windows -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/app/cmake/mingw-w64.cmake"
+cmake --build app/build-windows --parallel
+ctest --test-dir app/build-windows --output-on-failure   # runs under Wine
+```
+
+The result, `app/build-windows/snesgss.exe`, links SDL and the MinGW runtime
+statically and needs only DLLs that ship with Windows. It carries the
+original editor's icon. A native MSVC build with the commands at the top
+also works. The editor is a GUI program; in command line mode it writes to
+the console it was started from.
+
+## macOS
+
+Build natively on a Mac (Xcode command line tools and CMake), with the
+commands at the top. SDL is linked statically, so `app/build/snesgss.app`
+needs nothing but macOS 11 or later. `-DCMAKE_OSX_ARCHITECTURES=arm64` or
+`x86_64` picks the architecture. The app is unsigned: right-click it and
+choose Open the first time, or run
+`xattr -dr com.apple.quarantine snesgss.app`. Command line mode runs the
+binary inside the bundle: `snesgss.app/Contents/MacOS/snesgss project.gsm -e`.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` builds and tests Linux, Windows (cross-compiled,
+tested under Wine) and macOS (arm64 and x86_64, natively), checks that the
+Windows and macOS builds need only system libraries, and uploads each as an
+artifact. Pushing a `v*` tag publishes them as a GitHub Release.
+
 Options:
 
 | Option | Default | |

@@ -22,6 +22,7 @@ foreach(gsm ${GOLDEN_PROJECTS})
 	add_test(NAME export_${name}
 		COMMAND ${CMAKE_COMMAND}
 			-DSNESGSS=$<TARGET_FILE:snesgss>
+			-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}
 			-DPROJECT=${gsm}
 			-DGOLDEN=${GOLDEN_DIR}/${name}
 			-DOUT=${CMAKE_CURRENT_BINARY_DIR}/export/${name}
@@ -30,6 +31,7 @@ foreach(gsm ${GOLDEN_PROJECTS})
 	add_test(NAME roundtrip_${name}
 		COMMAND ${CMAKE_COMMAND}
 			-DSNESGSS=$<TARGET_FILE:snesgss>
+			-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}
 			-DPROJECT=${gsm}
 			-DOUT=${CMAKE_CURRENT_BINARY_DIR}/roundtrip/${name}.gsm
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/compare_roundtrip.cmake)
