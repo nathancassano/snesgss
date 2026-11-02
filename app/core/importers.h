@@ -1,0 +1,42 @@
+// Importers and the source WAV exporter, lifted out of the original
+// editor's UI handlers. Each one works on in-memory file data so the UI owns
+// file dialogs and the core stays free of I/O policy.
+#pragma once
+
+#include <string>
+
+#include "model.h"
+
+namespace gss {
+
+// File > Import WAV into an instrument slot (SpeedButtonImportWavClick).
+// file_name is the path the user picked; the instrument is named after it
+// (directory and extension stripped), as the original did. On failure the
+// instrument is left unchanged. The caller re-encodes the BRR afterwards.
+bool import_wav(const std::string& data, const std::string& file_name, Instrument& ins, std::string* error = nullptr);
+
+// Instrument > Extract source wave (MExtractSourceWaveClick).
+std::string export_source_wav(const Instrument& ins);
+
+// File > Import XM: as_songs=false imports all orders into song_cur as one
+// song (Import XM > Song); as_songs=true imports each order into its own song
+// starting at song_cur, as sound effects (Import XM > Sound effects). See
+// ImportXM. On failure message holds the status text the original showed
+// and no song is changed.
+bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, std::string* message = nullptr);
+
+// File > Import MIDI into song_cur (MImportMidiClick). The song is cleared
+// first; on an error after that it keeps what was imported so far, as the
+// original did.
+bool import_midi(const std::string& data, Module& m, int song_cur, std::string* error = nullptr);
+
+// File > Import FamiTracker text export, sub song number subsong (1-based),
+// into song_cur (MImportFamiTrackerClick). The song's name and effect flag
+// are kept; on failure the song is unchanged.
+bool import_famitracker_text(const std::string& data, int subsong, Module& m, int song_cur, std::string* error = nullptr);
+
+// File > Import SPC bank (.bnk) into the instrument slots (MImportSPCBankClick).
+// Needs all 64 records; on failure no instrument is changed.
+bool import_spc_bank(const std::string& data, Module& m, std::string* error = nullptr);
+
+}  // namespace gss

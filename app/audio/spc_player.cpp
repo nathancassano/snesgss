@@ -1,0 +1,78 @@
+#include "spc_player.h"
+
+#include <cstdlib>
+
+#include "gme.h"
+
+namespace gss {
+
+void SpcPlayer::EmuDeleter::operator()(Music_Emu* e) const { gme_delete(e); }
+
+SpcPlayer::SpcPlayer(int sample_rate) : rate_(sample_rate) {}
+
+SpcPlayer::~SpcPlayer() = default;
+
+bool SpcPlayer::play(const uint8_t* spc, long size)
+{
+	Music_Emu* raw = nullptr;
+	if (gme_open_data(spc, size, &raw, rate_) || !raw) return false;
+	std::unique_ptr<Music_Emu, EmuDeleter> emu(raw);
+
+	gme_ignore_silence(emu.get(), 1);
+	if (gme_start_track(emu.get(), 0)) return false;
+
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		emu_.swap(emu);
+		active_ = true;
+	}
+	return true;  // the old emulator is deleted here, outside the lock
+}
+
+void SpcPlayer::stop()
+{
+	std::unique_ptr<Music_Emu, EmuDeleter> old;
+	std::lock_guard<std::mutex> lock(mutex_);
+	active_ = false;
+	old.swap(emu_);
+}
+
+void SpcPlayer::render(int16_t* out, int frames)
+{
+	const int samples = frames * 2;
+	if (samples <= 0) return;
+
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (emu_ && active_) {
+			if (gme_play(emu_.get(), samples, out)) {
+				for (int i = 0; i < samples; ++i) out[i] = 0;
+			}
+			last_l_ = out[samples - 2];
+			last_r_ = out[samples - 1];
+		} else {
+			// decay from the last output to zero, as the original mixer did
+			const int step = 16;
+			for (int i = 0; i < samples; i += 2) {
+				if (last_l_ < 0) last_l_ = (last_l_ + step > 0) ? 0 : last_l_ + step;
+				if (last_l_ > 0) last_l_ = (last_l_ - step < 0) ? 0 : last_l_ - step;
+				if (last_r_ < 0) last_r_ = (last_r_ + step > 0) ? 0 : last_r_ + step;
+				if (last_r_ > 0) last_r_ = (last_r_ - step < 0) ? 0 : last_r_ - step;
+				out[i] = (int16_t)last_l_;
+				out[i + 1] = (int16_t)last_r_;
+			}
+		}
+	}
+
+	int pl = 0, pr = 0;
+	for (int i = 0; i < samples; i += 2) {
+		const int l = std::abs((int)out[i]);
+		const int r = std::abs((int)out[i + 1]);
+		if (l > pl) pl = l;
+		if (r > pr) pr = r;
+	}
+	peak_l_ = pl;
+	peak_r_ = pr;
+}
+
+}  // namespace gss

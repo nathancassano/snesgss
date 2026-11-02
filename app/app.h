@@ -1,0 +1,132 @@
+// The SNES GSS editor front end: SDL3 window, Dear ImGui interface, audio.
+#pragma once
+
+#include <SDL3/SDL.h>
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "compiler.h"
+#include "config.h"
+#include "model.h"
+#include "song_editor.h"
+#include "spc_player.h"
+
+struct ImFont;
+
+namespace gss {
+
+class App {
+public:
+	App();
+	~App();
+
+	bool init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv);
+	void frame();  // builds and renders one frame
+	void event(const SDL_Event& e);
+	bool quit_requested() const { return quit_; }
+
+private:
+	enum Tab { TAB_SONG, TAB_SONG_LIST, TAB_INSTRUMENTS, TAB_INFO };
+
+	// --- playback (app.cpp) ---
+	void play_song(Song& s, int start_row, bool mute, int one_sample);
+	void play_row(int row);
+	void play_note(int note, int ins);
+	void stop();
+
+	// --- project (app.cpp) ---
+	void new_module();
+	bool open_module(const std::string& path);
+	bool save_module(const std::string& path);
+	bool export_to(const std::string& dir);
+	void samples_changed() { compiler_.invalidate_samples(); }
+	void update_title();
+
+	// --- file dialogs: SDL calls back on any thread, results run in frame() ---
+	enum class FileDialog { OPEN, SAVE, SAVE_AND_EXPORT, EXPORT_DIR, EXPORT_SPC, IMPORT_WAV, LOAD_INSTRUMENT,
+		SAVE_INSTRUMENT, EXTRACT_WAV, IMPORT_XM_SONG, IMPORT_XM_EFFECTS, IMPORT_MIDI, IMPORT_FTM, IMPORT_BANK };
+	void show_file_dialog(FileDialog kind);
+	void file_dialog_done(FileDialog kind, std::vector<std::string> paths);
+	static void SDLCALL file_dialog_callback(void* userdata, const char* const* filelist, int filter);
+	void run_pending();
+
+	// --- views ---
+	void draw_menu();
+	void draw_song_view();       // song_view.cpp
+	void draw_song_list();       // song_list_view.cpp
+	void draw_instruments();     // instrument_view.cpp
+	void draw_info();            // info_view.cpp
+	void draw_dialogs();         // dialogs.cpp
+	void select_tab(Tab t);
+
+	// --- keyboard (keys.cpp) ---
+	void key_down(const SDL_KeyboardEvent& k);
+	void key_up(const SDL_KeyboardEvent& k);
+	bool all_note_keys_up() const;
+	static int note_key_semitone(SDL_Scancode sc);  // -1 key off, -2 not a note key
+
+	// --- pattern view geometry (song_view.cpp) ---
+	int pattern_top_row2x() const;
+	int pattern_screen_to_row(int srow) const;
+
+	// --- dialogs (dialogs.cpp) ---
+	void confirm(const std::string& text, std::function<void()> on_yes);
+	void message(const std::string& text);
+	void open_transpose_dialog(bool scale_volume);
+	void open_replace_dialog();
+	void open_section_list();
+	void open_section_name();
+	void open_subsong_dialog(std::string ftm_data);
+
+	// --- instrument operations (instrument_view.cpp) ---
+	void clear_instrument(int ins);
+	void swap_instruments(int a, int b);  // slots, 0-based
+	void cleanup_instruments();
+
+	SDL_Window* window_ = nullptr;
+	SDL_Renderer* renderer_ = nullptr;
+	SDL_AudioStream* audio_ = nullptr;
+	ImFont* ui_font_ = nullptr;
+	ImFont* pattern_font_ = nullptr;
+	float pattern_font_size_ = 16.0f;
+	float ui_scale_ = 1.0f;
+
+	AppConfig config_;
+	std::unique_ptr<Module> module_;
+	Compiler compiler_;
+	std::unique_ptr<SongEditor> editor_;
+	std::unique_ptr<SpcPlayer> player_;
+
+	std::string module_path_;
+	std::string module_name_ = "untitled.gsm";
+
+	Tab tab_ = TAB_SONG;
+	Tab tab_request_ = TAB_SONG;
+	bool tab_requested_ = true;
+	bool quit_ = false;
+
+	// pattern view state
+	float char_w_ = 8, char_h_ = 16;
+	int pattern_lines_ = 1;  // visible lines including the header
+	bool dragging_ = false;
+	Uint64 scroll_delay_until_ = 0;
+	bool double_click_pending_ = false;
+
+	// instrument view state
+	float eq_drag_accum_[3] = {};
+
+	// dialogs
+	struct Modal;
+	std::vector<std::unique_ptr<Modal>> modals_;  // front is showing
+	void push_modal(std::unique_ptr<Modal> m);
+	std::string title_;
+
+	std::mutex pending_mutex_;
+	std::vector<std::function<void()>> pending_;
+};
+
+}  // namespace gss

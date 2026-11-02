@@ -1,0 +1,874 @@
+// Importer tests on synthetic files built in code. Expected values are worked
+// out by hand from the original handlers in src/UnitMain.cpp.
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "importers.h"
+
+using namespace gss;
+
+static int failures = 0;
+
+#define CHECK(cond)                                                       \
+	do {                                                                  \
+		if (!(cond)) {                                                    \
+			std::printf("%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+			++failures;                                                   \
+		}                                                                 \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                   \
+	do {                                                                                 \
+		const long long va_ = (long long)(a), vb_ = (long long)(b);                      \
+		if (va_ != vb_) {                                                                \
+			std::printf("%s:%d: CHECK_EQ failed: %s == %lld, expected %s == %lld\n", __FILE__, \
+				__LINE__, #a, va_, #b, vb_);                                             \
+			++failures;                                                                  \
+		}                                                                                \
+	} while (0)
+
+#define CHECK_STR(a, b)                                                                              \
+	do {                                                                                             \
+		const std::string va_ = (a), vb_ = (b);                                                      \
+		if (va_ != vb_) {                                                                            \
+			std::printf("%s:%d: CHECK_STR failed: %s == \"%s\", expected \"%s\"\n", __FILE__, __LINE__, \
+				#a, va_.c_str(), vb_.c_str());                                                       \
+			++failures;                                                                              \
+		}                                                                                            \
+	} while (0)
+
+// ---------------------------------------------------------------------------
+// byte builders
+
+static void u8(std::string& s, int v) { s += (char)(v & 255); }
+static void le16(std::string& s, int v) { u8(s, v); u8(s, v >> 8); }
+static void le32(std::string& s, int v) { le16(s, v); le16(s, v >> 16); }
+static void be16(std::string& s, int v) { u8(s, v >> 8); u8(s, v); }
+static void be32(std::string& s, int v) { be16(s, v >> 16); be16(s, v); }
+static void bytes(std::string& s, std::initializer_list<int> l) { for (int v : l) u8(s, v); }
+
+static void set_le32(std::string& s, size_t off, int v)
+{
+	for (int i = 0; i < 4; ++i) s[off + i] = (char)((v >> (8 * i)) & 255);
+}
+
+// A canonical RIFF/WAVE: fmt chunk, data chunk, optional trailing chunk.
+static std::string make_wav(int channels, int rate, int bits, const std::string& pcm, const std::string& trailer = "")
+{
+	std::string w = "RIFF";
+	le32(w, 0);
+	w += "WAVEfmt ";
+	le32(w, 16);
+	le16(w, 1);
+	le16(w, channels);
+	le32(w, rate);
+	le32(w, rate * channels * bits / 8);
+	le16(w, channels * bits / 8);
+	le16(w, bits);
+	w += "data";
+	le32(w, (int)pcm.size());
+	w += pcm;
+	w += trailer;
+	set_le32(w, 4, (int)w.size() - 8);
+	return w;
+}
+
+static std::string smpl_chunk(int loop_start, int loop_end)
+{
+	std::string c = "smpl";
+	le32(c, 60);
+	for (int i = 0; i < 7; ++i) le32(c, 0);  // manufacturer .. SMPTE offset
+	le32(c, 1);                              // number of loops (+0x24)
+	le32(c, 0);                              // sampler data
+	le32(c, 0);                              // cue id (+0x2c)
+	le32(c, 0);                              // type
+	le32(c, loop_start);                     // +0x34
+	le32(c, loop_end);                       // +0x38
+	le32(c, 0);                              // fraction
+	le32(c, 0);                              // play count
+	return c;
+}
+
+// ---------------------------------------------------------------------------
+// WAV
+
+static void test_wav_16bit_stereo()
+{
+	std::string pcm;
+	const int frames[][2] = {
+		{1000, 3000},   // (1000+3000)/2 = 2000
+		{-1, 1},        // LEGACY BUG: (65535+1)/2 = 32768 -> -32768
+		{-100, -300},   // (65436+65236)/2 = 65336 -> -200
+		{-1000, 500},   // LEGACY BUG: (64536+500)/2 = 32518
+	};
+	for (auto& f : frames) {
+		le16(pcm, f[0]);
+		le16(pcm, f[1]);
+	}
+	for (int i = 4; i < 20; ++i) {
+		le16(pcm, 0);
+		le16(pcm, 0);
+	}
+
+	const std::string wav = make_wav(2, 22050, 16, pcm, smpl_chunk(4, 30));
+
+	Instrument ins;
+	ins.env_ar = 3;
+	ins.loop_enable = true;
+	ins.source_volume = 77;
+
+	std::string err = "stale";
+	CHECK(import_wav(wav, "/some/dir/Bass Drum.v2.wav", ins, &err));
+	CHECK_STR(err, "");
+
+	CHECK_EQ(ins.source_length, 20);
+	CHECK_EQ(ins.source.size(), 20);
+	CHECK_EQ(ins.source_rate, 22050);
+	CHECK_EQ(ins.length, 20);
+	CHECK_EQ(ins.source[0], 2000);
+	CHECK_EQ(ins.source[1], -32768);
+	CHECK_EQ(ins.source[2], -200);
+	CHECK_EQ(ins.source[3], 32518);
+	CHECK_EQ(ins.source[19], 0);
+	CHECK_EQ(ins.wav_loop_start, 4);
+	CHECK_EQ(ins.wav_loop_end, 30);
+	CHECK_EQ(ins.loop_start, 4);
+	CHECK_EQ(ins.loop_end, 19);  // clamped to length-1
+	CHECK_STR(ins.name, "Bass Drum.v2");
+
+	// Untouched by the import.
+	CHECK_EQ(ins.env_ar, 3);
+	CHECK(ins.loop_enable);
+	CHECK_EQ(ins.source_volume, 77);
+
+	Instrument ins2;
+	CHECK(import_wav(wav, "C:\\samples\\snare.WAV", ins2));
+	CHECK_STR(ins2.name, "snare");
+}
+
+static void test_wav_8bit_mono()
+{
+	std::string pcm;
+	bytes(pcm, {0, 128, 255, 64});
+	for (int i = 4; i < 20; ++i) u8(pcm, 128);
+
+	Instrument ins;
+	ins.wav_loop_start = 5;  // reset by the import
+	CHECK(import_wav(make_wav(1, 8000, 8, pcm), "kick", ins));
+
+	CHECK_EQ(ins.source_length, 20);
+	CHECK_EQ(ins.source_rate, 8000);
+	CHECK_EQ(ins.source[0], -32768);
+	CHECK_EQ(ins.source[1], 0);
+	CHECK_EQ(ins.source[2], 32512);
+	CHECK_EQ(ins.source[3], -16384);
+	CHECK_EQ(ins.source[10], 0);
+	CHECK_EQ(ins.wav_loop_start, -1);
+	CHECK_EQ(ins.wav_loop_end, -1);
+	CHECK_EQ(ins.loop_start, 0);
+	CHECK_EQ(ins.loop_end, 19);
+	CHECK_STR(ins.name, "kick");
+}
+
+static void test_wav_24_32bit_mono()
+{
+	std::string pcm24;
+	bytes(pcm24, {0xfe, 0xff, 0xff});  // -2: 16777214/256 = 65535 -> -1
+	bytes(pcm24, {0x00, 0x34, 0x12});  // 0x123400/256 = 0x1234
+	for (int i = 2; i < 16; ++i) bytes(pcm24, {0, 0, 0});
+
+	Instrument a;
+	CHECK(import_wav(make_wav(1, 44100, 24, pcm24), "a.wav", a));
+	CHECK_EQ(a.source_length, 16);
+	CHECK_EQ(a.source[0], -1);
+	CHECK_EQ(a.source[1], 0x1234);
+
+	std::string pcm32;
+	le32(pcm32, -65537);      // /65536 truncates toward zero: -1
+	le32(pcm32, 0x7fffffff);  // 32767
+	le32(pcm32, -65535);      // 0
+	for (int i = 3; i < 16; ++i) le32(pcm32, 0);
+
+	Instrument b;
+	CHECK(import_wav(make_wav(1, 44100, 32, pcm32), "b.wav", b));
+	CHECK_EQ(b.source[0], -1);
+	CHECK_EQ(b.source[1], 32767);
+	CHECK_EQ(b.source[2], 0);
+}
+
+static void test_wav_errors()
+{
+	std::string pcm;
+	for (int i = 0; i < 20; ++i) le16(pcm, i * 100);
+	const std::string wav = make_wav(1, 11025, 16, pcm, smpl_chunk(1, 2));
+
+	Instrument before;
+	before.name = "keep";
+	before.source.assign(16, 7);
+	before.source_length = 16;
+
+	std::string err;
+
+	// Every prefix of the file is either rejected or (once the sample data
+	// is complete) imported; nothing crashes and a failure changes nothing.
+	for (size_t n = 0; n < wav.size(); ++n) {
+		Instrument ins = before;
+		if (!import_wav(wav.substr(0, n), "x.wav", ins, &err)) {
+			CHECK(!err.empty());
+			CHECK_STR(ins.name, "keep");
+			CHECK_EQ(ins.source.size(), 16);
+			CHECK_EQ(ins.source[0], 7);
+		}
+	}
+
+	Instrument ins = before;
+	CHECK(!import_wav(wav.substr(0, 3), "x", ins, &err));
+	CHECK_STR(err, "RIFF chunk not found");
+
+	CHECK(!import_wav(wav.substr(0, wav.size() - 10), "x", ins, &err));  // smpl cut off
+	CHECK_STR(err, "smpl chunk is truncated");
+
+	CHECK(!import_wav(wav.substr(0, 60), "x", ins, &err));  // data cut off
+	CHECK_STR(err, "data chunk is truncated");
+
+	std::string bad = wav;
+	bad[20] = 2;  // ADPCM
+	CHECK(!import_wav(bad, "x", ins, &err));
+	CHECK_STR(err, "Compressed files are not supported");
+
+	std::string short_pcm;
+	for (int i = 0; i < 10; ++i) le16(short_pcm, 0);
+	CHECK(!import_wav(make_wav(1, 8000, 16, short_pcm), "x", ins, &err));
+	CHECK_STR(err, "Sample is too short");
+
+	CHECK(!import_wav(make_wav(0, 8000, 16, pcm), "x", ins, &err));  // divide by zero in the original
+	CHECK(!import_wav(make_wav(1, 8000, 4, pcm), "x", ins, &err));
+
+	CHECK_STR(ins.name, "keep");
+	CHECK_EQ(ins.source_length, 16);
+}
+
+static void test_wav_round_trip()
+{
+	Instrument src;
+	src.source_rate = 22050;
+	src.source_length = 20;
+	src.source.resize(20);
+	for (int i = 0; i < 20; ++i) src.source[i] = (int16_t)(i * 1500 - 14000);
+	src.name = "lead";
+
+	const std::string wav = export_source_wav(src);
+	CHECK_EQ(wav.size(), 44 + 40);
+	CHECK(wav.compare(0, 4, "RIFF") == 0);
+	CHECK_EQ((uint8_t)wav[4], 84 - 8);
+	CHECK(wav.compare(8, 8, "WAVEfmt ") == 0);
+	CHECK_EQ((uint8_t)wav[16], 16);
+	CHECK_EQ((uint8_t)wav[20], 1);
+	CHECK_EQ((uint8_t)wav[22], 1);
+	CHECK_EQ((uint8_t)wav[24] | ((uint8_t)wav[25] << 8), 22050);
+	CHECK_EQ((uint8_t)wav[28] | ((uint8_t)wav[29] << 8), 22050);  // LEGACY BUG: byte rate = sample rate
+	CHECK_EQ((uint8_t)wav[32], 2);
+	CHECK_EQ((uint8_t)wav[33], 0);
+	CHECK_EQ((uint8_t)wav[34], 16);
+	CHECK_EQ((uint8_t)wav[35], 0);
+	CHECK(wav.compare(36, 4, "data") == 0);
+	CHECK_EQ((uint8_t)wav[40], 40);
+
+	Instrument dst;
+	CHECK(import_wav(wav, "/tmp/lead.wav", dst));
+	CHECK_EQ(dst.source_length, 20);
+	CHECK_EQ(dst.source_rate, 22050);
+	CHECK(dst.source == src.source);
+	CHECK_EQ(dst.loop_start, 0);
+	CHECK_EQ(dst.loop_end, 19);
+	CHECK_STR(dst.name, "lead");
+
+	// No source: the header plus silence (the original crashed here).
+	Instrument none;
+	none.source_length = 3;
+	const std::string w2 = export_source_wav(none);
+	CHECK_EQ(w2.size(), 50);
+	CHECK(w2.substr(44) == std::string(6, '\0'));
+}
+
+// ---------------------------------------------------------------------------
+// XM
+
+static std::string xm_pattern(int rows, const std::string& packed)
+{
+	std::string p;
+	le32(p, 9);
+	u8(p, 0);
+	le16(p, rows);
+	le16(p, (int)packed.size());
+	return p + packed;
+}
+
+static std::string make_xm(bool pnam)
+{
+	auto pad20 = [](std::string t) {
+		t.resize(20, ' ');
+		return t;
+	};
+	std::string x = "Extended Module: ";
+	x += pad20("  My Song");
+	u8(x, 0x1a);
+	x += pad20("FastTracker v2.00");
+	le16(x, 0x0104);
+	le32(x, 276);  // header size
+	le16(x, 3);    // song length (orders)
+	le16(x, 1);    // restart position
+	le16(x, 2);    // channels
+	le16(x, 2);    // patterns
+	le16(x, 0);    // instruments
+	le16(x, 1);    // flags
+	le16(x, 6);    // default tempo (ticks per row)
+	le16(x, 125);  // default BPM
+	std::string order(256, '\0');
+	order[0] = 0;
+	order[1] = 1;
+	order[2] = 0;
+	x += order;
+
+	std::string p0;
+	bytes(p0, {49, 1, 0x40, 0, 0});    // row 0 ch0: C-4, ins 1, vol 0x40
+	bytes(p0, {0x99, 97, 0x0f, 3});    // row 0 ch1: key off, F03
+	bytes(p0, {0x80});                 // row 1 ch0: empty
+	bytes(p0, {0x82, 5});              // row 1 ch1: ins 5
+	x += xm_pattern(2, p0);
+
+	std::string p1;
+	bytes(p1, {0x81, 96});             // row 0 ch0: B-7
+	bytes(p1, {0x84, 0x10});           // row 0 ch1: vol 0x10
+	x += xm_pattern(1, p1);
+
+	if (pnam) {
+		x += "PNAM";
+		le32(x, 64);
+		std::string n(64, '\0');
+		n.replace(0, 4, "Kick");
+		n.replace(32, 7, "Snare  ");
+		x += n;
+	}
+	return x;
+}
+
+static void test_xm_song()
+{
+	Module m;
+	m.songs[2].name = "old";
+	m.songs[2].effect = true;
+
+	std::string msg = "stale";
+	CHECK(import_xm(make_xm(false), m, 2, false, &msg));
+	CHECK_STR(msg, "");
+
+	const Song& s = m.songs[2];
+	CHECK_STR(s.name, "My Song");
+	CHECK(!s.effect);
+	CHECK_EQ(s.length, 5);
+	CHECK_EQ(s.loop_start, 2);  // order 1 is the restart position
+
+	CHECK(s.row(0).marker);
+	CHECK(!s.row(1).marker);
+	CHECK(s.row(2).marker);
+	CHECK(s.row(3).marker);
+	CHECK(!s.row(4).marker);
+	CHECK(s.row(5).marker);
+
+	CHECK_EQ(s.row(0).speed, 4);  // 9 from tempo 6, then F03 -> (int)(3*1.6f)
+	CHECK_EQ(s.row(0).chn[0].note, 74);
+	CHECK_EQ(s.row(0).chn[0].instrument, 1);
+	CHECK_EQ(s.row(0).chn[0].volume, 99);  // (int)(64*1.547f) = 99
+	CHECK_EQ(s.row(0).chn[1].note, 1);
+	CHECK_EQ(s.row(0).chn[1].volume, 255);
+	CHECK_EQ(s.row(1).chn[1].instrument, 5);
+	CHECK_EQ(s.row(1).chn[0].note, 0);
+	CHECK_EQ(s.row(2).chn[0].note, 97);  // 96+25 clamped
+	CHECK_EQ(s.row(2).chn[1].volume, 24);  // LEGACY BUG: raw 0x10*1.547
+	CHECK_EQ(s.row(2).speed, 0);
+	CHECK_EQ(s.row(3).chn[0].note, 74);
+	CHECK_EQ(s.row(3).speed, 0);  // speed unchanged since row 0
+	CHECK_EQ(s.row(4).chn[1].instrument, 5);
+}
+
+static void test_xm_effects()
+{
+	Module m;
+	m.songs[96].name = "untouched";
+
+	CHECK(import_xm(make_xm(true), m, 97, true));
+
+	CHECK_STR(m.songs[96].name, "untouched");
+
+	const Song& a = m.songs[97];
+	CHECK_STR(a.name, "Kick");
+	CHECK(a.effect);
+	CHECK_EQ(a.length, MAX_ROWS - 1);
+	CHECK_EQ(a.loop_start, 0);
+	CHECK(a.row(0).marker);
+	CHECK(a.row(2).marker);
+	CHECK_EQ(a.row(0).speed, 4);
+	CHECK_EQ(a.row(0).chn[0].note, 74);
+	CHECK_EQ(a.row(1).chn[1].instrument, 5);
+
+	const Song& b = m.songs[98];
+	CHECK_STR(b.name, "Snare");
+	CHECK(b.effect);
+	CHECK(b.row(0).marker);
+	CHECK(b.row(1).marker);
+	CHECK_EQ(b.row(0).speed, 4);  // speed 3 carried over, speed_prev reset per song
+	CHECK_EQ(b.row(0).chn[0].note, 97);
+	CHECK_EQ(b.row(0).chn[1].volume, 24);
+	// The third order would go to song 99, which does not exist.
+}
+
+static void test_xm_errors()
+{
+	const std::string xm = make_xm(false);
+	std::string msg;
+
+	for (size_t n = 0; n < xm.size(); ++n) {
+		Module m;
+		m.songs[0].name = "keep";
+		CHECK(!import_xm(xm.substr(0, n), m, 0, false, &msg));
+		CHECK(!msg.empty());
+		CHECK_STR(m.songs[0].name, "keep");
+		CHECK(!m.songs[0].allocated());
+	}
+
+	Module m;
+	CHECK(!import_xm("Extended Module", m, 0, false, &msg));
+	CHECK_STR(msg, "Not a module");
+
+	std::string no_orders = xm;
+	no_orders[64] = 0;
+	CHECK(!import_xm(no_orders, m, 0, false, &msg));
+	CHECK_STR(msg, "Module should have at least one order position");
+
+	CHECK(!import_xm(xm, m, MAX_SONGS, false, &msg));
+}
+
+// ---------------------------------------------------------------------------
+// MIDI
+
+static std::string midi_varlen(int v)
+{
+	std::string out;
+	int buf = v & 0x7f;
+	while ((v >>= 7) > 0) buf = (buf << 8) | 0x80 | (v & 0x7f);
+	while (true) {
+		u8(out, buf);
+		if (buf & 0x80) buf >>= 8; else break;
+	}
+	return out;
+}
+
+static std::string mtrk(const std::string& events)
+{
+	std::string t = "MTrk";
+	be32(t, (int)events.size());
+	return t + events;
+}
+
+static std::string mthd(int format, int tracks, int division)
+{
+	std::string h = "MThd";
+	be32(h, 6);
+	be16(h, format);
+	be16(h, tracks);
+	be16(h, division);
+	return h;
+}
+
+static void ev(std::string& t, int delta, std::initializer_list<int> l)
+{
+	t += midi_varlen(delta);
+	bytes(t, l);
+}
+
+static std::string midi_format0()
+{
+	std::string t;
+	ev(t, 0, {0xff, 0x51, 0x03, 0x06, 0x1a, 0x80});  // 400000 us = 150 BPM
+	ev(t, 0, {0x90, 60, 100});                       // ch0 note on
+	ev(t, 0, {0x99, 36, 100});                       // drum: bass drum
+	ev(t, 24, {0x80, 60, 64});                       // row 1: note off
+	ev(t, 24, {0x90, 62, 100});                      // row 2
+	ev(t, 0, {64, 100});                             // running status: overwrites row 2
+	ev(t, 24, {62, 0});                              // row 3: velocity 0 = key off
+	ev(t, 0, {0x99, 42, 100});                       // hat
+	ev(t, 0, {0x99, 45, 100});                       // tom
+	ev(t, 0, {0xb0, 7, 100});                        // controller
+	ev(t, 0, {0xc0, 5});                             // program change (one data byte)
+	ev(t, 0, {0xff, 0x51, 0x03, 0x09, 0x27, 0xc0});  // 600000 us = 100 BPM at row 3
+	ev(t, 0, {0xff, 0x2f, 0x00});
+	return mthd(0, 1, 96) + mtrk(t);
+}
+
+static void test_midi_format0()
+{
+	Module m;
+	m.songs[3].name = "old";
+	m.songs[3].length = 10;
+
+	std::string err = "stale";
+	CHECK(import_midi(midi_format0(), m, 3, &err));
+	CHECK_STR(err, "");
+
+	const Song& s = m.songs[3];
+	CHECK_STR(s.name, "untitled");  // SongClear
+	CHECK_EQ(s.length, MAX_ROWS - 1);
+
+	CHECK_EQ(s.row(0).speed, 16);  // 160/(150/60*4)
+	CHECK_EQ(s.row(0).chn[0].note, 62);
+	CHECK_EQ(s.row(0).chn[0].instrument, 1);
+	CHECK_EQ(s.row(0).chn[7].note, 62);
+	CHECK_EQ(s.row(0).chn[7].instrument, 10);
+
+	CHECK_EQ(s.row(1).chn[0].note, 1);
+	CHECK_EQ(s.row(2).chn[0].note, 66);
+	CHECK_EQ(s.row(2).chn[0].instrument, 0);  // only the first note gets one
+
+	CHECK_EQ(s.row(3).chn[0].note, 1);
+	CHECK_EQ(s.row(3).chn[6].note, 62);
+	CHECK_EQ(s.row(3).chn[6].instrument, 13);
+	CHECK_EQ(s.row(3).chn[7].note, 62);
+	CHECK_EQ(s.row(3).chn[7].instrument, 12);
+	CHECK_EQ(s.row(3).speed, 24);  // 160/(100/60*4)
+	CHECK_EQ(s.row(4).chn[0].note, 0);
+}
+
+static std::string midi_format1()
+{
+	std::string t0;
+	ev(t0, 0, {0xff, 0x51, 0x03, 0x09, 0x27, 0xc0});  // 100 BPM
+	ev(t0, 0, {0xff, 0x2f, 0x00});
+
+	std::string t1;
+	ev(t1, 0, {0xff, 0x03, 0x04, 'B', 'a', 's', 's'});  // track name
+	ev(t1, 96, {0x91, 48, 90});                        // row 4, ch1
+	ev(t1, 0, {0x99, 38, 90});                         // snare
+	ev(t1, 0, {0x9a, 50, 90});                         // ch10: ignored
+	ev(t1, 0, {0xff, 0x2f, 0x00});
+
+	return mthd(1, 2, 96) + mtrk(t0) + mtrk(t1);
+}
+
+static void test_midi_format1()
+{
+	Module m;
+	CHECK(import_midi(midi_format1(), m, 0));
+
+	const Song& s = m.songs[0];
+	CHECK_EQ(s.row(0).speed, 24);
+	CHECK_EQ(s.row(4).speed, 0);  // track 1 starts at 120 BPM again, no change
+	CHECK_EQ(s.row(4).chn[1].note, 50);
+	CHECK_EQ(s.row(4).chn[1].instrument, 2);
+	CHECK_EQ(s.row(4).chn[7].note, 62);
+	CHECK_EQ(s.row(4).chn[7].instrument, 11);
+	for (int c = 0; c < 8; ++c)
+		if (c != 1 && c != 7) CHECK_EQ(s.row(4).chn[c].note, 0);
+}
+
+static void test_midi_errors()
+{
+	std::string err;
+	Module m;
+
+	CHECK(!import_midi("MThd", m, 0, &err));
+	CHECK_STR(err, "Not a MIDI file");
+	CHECK(!import_midi(mthd(0, 1, 0) + mtrk(""), m, 0, &err));
+
+	// Header says two tracks, the file has one: the original kept what it
+	// had imported.
+	std::string t;
+	ev(t, 0, {0x90, 60, 100});
+	ev(t, 0, {0xff, 0x2f, 0x00});
+	std::string partial = mthd(1, 2, 96) + mtrk(t);
+	CHECK(!import_midi(partial, m, 5, &err));
+	CHECK_STR(err, "MIDI track data not found");
+	CHECK_EQ(m.songs[5].row(0).chn[0].note, 62);
+
+	const std::string full = midi_format0();
+	for (size_t n = 0; n + 3 < full.size(); ++n) {
+		Module mm;
+		const bool r = import_midi(full.substr(0, n), mm, 0, &err);
+		CHECK(!r);
+		CHECK(!err.empty());
+	}
+}
+
+// ---------------------------------------------------------------------------
+// FamiTracker text export
+
+static const char* const FTM =
+	"# FamiTracker text export 0.4.2\n"
+	"\n"
+	"# Song information\n"
+	"TITLE           \"Test\"\n"
+	"\n"
+	"# Tracks\n"
+	"\n"
+	"TRACK  16   6 150 \"First\"\n"
+	"COLUMNS : 1 1 1 1 1\n"
+	"\n"
+	"ORDER 00 : 00 00 00 00 00\n"
+	"ORDER 01 : 01 00 00 00 00\n"
+	"\n"
+	"PATTERN 00\n"
+	"ROW 00 : C-4 00 F ... : D#3 01 A ... : ... .. . ... : C-# .. . ... : ... .. . ...\n"
+	"ROW 01 : --- .. . F06 : ... .. . B01 : ... .. . ... : ... .. . ... : ... .. . ...\n"
+	"ROW 02 : E-1 .. . ... : ... .. . ... : ... .. . ... : ... .. . ... : ... .. . ...\n"
+	"\n"
+	"PATTERN 01\n"
+	"ROW 00 : E-2 .. 5 ... : ... .. . ... : ... .. . ... : ... .. . ... : ... .. . ...\n"
+	"ROW 01 : ... .. . C00 : ... .. . ... : ... .. . ... : ... .. . ... : ... .. . ...\n"
+	"\n"
+	"TRACK   8   3 150 \"Second\"\n"
+	"COLUMNS : 1 1 1 1 1\n"
+	"\n"
+	"ORDER 00 : 00 00 00 00 00\n"
+	"\n"
+	"PATTERN 00\n"
+	"ROW 00 : G-1 .. . ... : ... .. . ... : ... .. . ... : ... .. . ... : ... .. . ...\n"
+	"\n"
+	"# End of export\n";
+
+static void test_ftm()
+{
+	Module m;
+	m.songs[5].name = "Keep";
+	m.songs[5].effect = true;
+	m.songs[5].loop_start = 9;
+
+	std::string err = "stale";
+	CHECK(import_famitracker_text(FTM, 1, m, 5, &err));
+	CHECK_STR(err, "");
+
+	const Song& s = m.songs[5];
+	CHECK_STR(s.name, "Keep");  // name and effect flag survive the clear
+	CHECK(s.effect);
+	CHECK_EQ(s.length, 4);
+	CHECK_EQ(s.loop_start, 2);  // B01 on pattern 00 -> order 1 starts at row 2
+
+	CHECK(s.row(0).marker);
+	CHECK(!s.row(1).marker);
+	CHECK(s.row(2).marker);
+	CHECK(!s.row(3).marker);
+	CHECK(s.row(4).marker);
+
+	CHECK_EQ(s.row(0).speed, 0);
+	CHECK_EQ(s.row(0).chn[0].note, 50);
+	CHECK_EQ(s.row(0).chn[0].volume, 99);
+	CHECK_EQ(s.row(0).chn[0].instrument, 0);
+	CHECK_EQ(s.row(0).chn[1].note, 41);
+	CHECK_EQ(s.row(0).chn[1].volume, 66);
+	CHECK_EQ(s.row(0).chn[2].note, 0);
+	CHECK_EQ(s.row(0).chn[2].volume, 255);
+	CHECK_EQ(s.row(0).chn[3].note, 102);  // LEGACY BUG: noise "C-#" -> 2+('#'-'0')*12
+	CHECK_EQ(s.row(0).chn[5].note, 0);
+
+	CHECK_EQ(s.row(1).speed, 16);  // F06 -> 160*6/60
+	CHECK_EQ(s.row(1).chn[0].note, 1);
+
+	CHECK_EQ(s.row(2).chn[0].note, 30);
+	CHECK_EQ(s.row(2).chn[0].volume, 33);  // 5*99/15
+	CHECK_EQ(s.row(2).chn[1].note, 41);
+	CHECK_EQ(s.row(2).speed, 0);
+
+	CHECK_EQ(s.row(3).chn[0].note, 0);
+	CHECK_EQ(s.row(3).speed, 16);  // from pattern 00 row 1 on the other channels
+	CHECK_EQ(s.row(4).chn[0].note, 0);  // pattern 00 row 2 was cut by B01
+
+	Module m2;
+	CHECK(import_famitracker_text(FTM, 2, m2, 0, &err));
+	const Song& t = m2.songs[0];
+	CHECK_EQ(t.length, 1);
+	CHECK_EQ(t.loop_start, 0);
+	CHECK(t.row(0).marker);
+	CHECK(t.row(1).marker);
+	CHECK_EQ(t.row(0).chn[0].note, 21);
+	CHECK_STR(t.name, "untitled");
+
+	// LEGACY BUG: a sub song past the last track clears the song.
+	Module m3;
+	m3.songs[1].name = "n";
+	m3.songs[1].row_mut(7).chn[0].note = 30;
+	CHECK(import_famitracker_text(FTM, 3, m3, 1, &err));
+	CHECK_EQ(m3.songs[1].length, 0);
+	CHECK(m3.songs[1].row(0).marker);
+	CHECK_EQ(m3.songs[1].row(7).chn[0].note, 0);
+	CHECK_STR(m3.songs[1].name, "n");
+}
+
+static void test_ftm_errors()
+{
+	std::string err;
+	Module m;
+	m.songs[0].name = "keep";
+	m.songs[0].row_mut(0).chn[0].note = 40;
+
+	CHECK(!import_famitracker_text("# FamiTracker", 1, m, 0, &err));
+	CHECK_STR(err, "Not a FamiTracker text export file");
+
+	const std::string text = FTM;
+	const size_t cut = text.find("ROW 00 : G-1") + 15;
+	CHECK(!import_famitracker_text(text.substr(0, cut), 2, m, 0, &err));
+	CHECK_STR(err, "FamiTracker text export is truncated");
+
+	CHECK_STR(m.songs[0].name, "keep");
+	CHECK_EQ(m.songs[0].row(0).chn[0].note, 40);
+
+	// No prefix crashes.
+	for (size_t n = 0; n < text.size(); ++n) {
+		Module mm;
+		import_famitracker_text(text.substr(0, n), 1, mm, 0, &err);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// SPC bank
+
+static std::string bank_record(int source_length, int length, int loop_start, int rate, std::initializer_list<int> env,
+	int flags, int volume, int first_sample)
+{
+	std::string r;
+	le32(r, source_length);
+	le32(r, length);
+	le32(r, loop_start);
+	le16(r, rate);
+	for (int e : env) u8(r, e);
+	u8(r, flags);
+	u8(r, volume);
+	le16(r, 0);  // pad to 22 bytes
+	for (int i = 0; i < source_length; ++i) le16(r, first_sample + i * 100);
+	return r;
+}
+
+static std::string make_bank()
+{
+	std::string b;
+	b += bank_record(20, 18, 4, 32000, {10, 5, 3, 2}, 3, 200, -1000);
+	b += bank_record(0, 5, 0, 16000, {1, 2, 3, 4}, 0, 100, 0);
+	b += bank_record(4, 4, 0, 8000, {0, 0, 0, 0}, 1, 128, 1);
+	for (int i = 3; i < 64; ++i) b += bank_record(0, 0, 0, 0, {0, 0, 0, 0}, 0, 0, 0);
+	return b;
+}
+
+static void test_spc_bank()
+{
+	Module m;
+	m.instruments[0].loop_unroll = true;
+	m.instruments[70].name = "old";
+	m.instruments[70].loop_unroll = true;
+	m.instruments[70].ramp_enable = true;
+	m.instruments[70].source.assign(32, 1);
+	m.instruments[70].source_length = 32;
+	m.instruments[70].env_ar = 1;
+
+	std::string err = "stale";
+	CHECK(import_spc_bank(make_bank(), m, &err));
+	CHECK_STR(err, "");
+
+	const Instrument& a = m.instruments[0];
+	CHECK_EQ(a.source_length, 20);
+	CHECK_EQ(a.source.size(), 20);
+	CHECK_EQ(a.length, 18);
+	CHECK_EQ(a.loop_start, 4);
+	CHECK_EQ(a.loop_end, 17);
+	CHECK_EQ(a.source_rate, 32000);
+	CHECK_EQ(a.env_ar, 10);
+	CHECK_EQ(a.env_dr, 5);
+	CHECK_EQ(a.env_sl, 3);
+	CHECK_EQ(a.env_sr, 2);
+	CHECK(a.loop_enable);
+	CHECK(a.ramp_enable);
+	CHECK_EQ(a.source_volume, 164);  // 128+(200-128)/2
+	CHECK_EQ(a.source[0], -1000);
+	CHECK_EQ(a.source[19], 900);
+	CHECK_STR(a.name, "imported 1");
+	CHECK(a.loop_unroll);  // InstrumentClear leaves it alone
+	CHECK_EQ(a.wav_loop_start, -1);
+
+	const Instrument& b = m.instruments[1];
+	CHECK(!b.has_source());
+	CHECK_EQ(b.length, 5);
+	CHECK_EQ(b.loop_end, 4);
+	CHECK_EQ(b.source_rate, 16000);
+	CHECK_EQ(b.env_sr, 4);
+	CHECK(!b.loop_enable);
+	CHECK_EQ(b.source_volume, 100);
+	CHECK_STR(b.name, "none");
+
+	const Instrument& c = m.instruments[2];
+	CHECK_EQ(c.source_length, 4);
+	CHECK_EQ(c.source.size(), 16);  // padded to the model minimum
+	CHECK_EQ(c.source[3], 301);
+	CHECK_EQ(c.source[4], 0);
+	CHECK(c.loop_enable);
+	CHECK(!c.ramp_enable);
+	CHECK_STR(c.name, "imported 3");
+
+	const Instrument& d = m.instruments[3];
+	CHECK_EQ(d.length, 0);
+	CHECK_EQ(d.loop_end, -1);
+	CHECK_EQ(d.env_ar, 0);
+	CHECK_EQ(d.source_volume, 0);
+
+	const Instrument& e = m.instruments[70];  // beyond the 64 records: cleared
+	CHECK(!e.has_source());
+	CHECK_EQ(e.source_length, 0);
+	CHECK_STR(e.name, "none");
+	CHECK_EQ(e.env_ar, 15);
+	CHECK(e.loop_unroll);
+	CHECK(e.ramp_enable);
+}
+
+static void test_spc_bank_errors()
+{
+	const std::string bank = make_bank();
+	std::string err;
+
+	for (size_t n = 0; n < bank.size(); n += 7) {
+		Module m;
+		m.instruments[0].name = "keep";
+		CHECK(!import_spc_bank(bank.substr(0, n), m, &err));
+		CHECK_STR(err, "SPC bank is truncated");
+		CHECK_STR(m.instruments[0].name, "keep");
+	}
+
+	Module m;
+	std::string bad = bank;
+	set_le32(bad, 0, -5);
+	CHECK(!import_spc_bank(bad, m, &err));
+	CHECK_STR(err, "SPC bank is malformed");
+}
+
+int main()
+{
+	test_wav_16bit_stereo();
+	test_wav_8bit_mono();
+	test_wav_24_32bit_mono();
+	test_wav_errors();
+	test_wav_round_trip();
+	test_xm_song();
+	test_xm_effects();
+	test_xm_errors();
+	test_midi_format0();
+	test_midi_format1();
+	test_midi_errors();
+	test_ftm();
+	test_ftm_errors();
+	test_spc_bank();
+	test_spc_bank_errors();
+
+	if (failures) {
+		std::printf("import_test: %d check(s) failed\n", failures);
+		return 1;
+	}
+	std::printf("import_test: all checks passed\n");
+	return 0;
+}
