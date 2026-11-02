@@ -1,7 +1,12 @@
 // SongEditor tests: expected values follow the original editor's code.
 #include <cstdio>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "gsm_io.h"
+#include "song.h"
 #include "song_editor.h"
 
 static int failures = 0;
@@ -15,8 +20,53 @@ static int failures = 0;
 
 using namespace gss;
 
-int main()
+// Every note's instrument, as (name, sample data), so a renumbering can be
+// checked to keep each note on the same instrument.
+static std::vector<std::pair<std::string, std::vector<int16_t>>> note_instruments(const Module& m)
 {
+	std::vector<std::pair<std::string, std::vector<int16_t>>> out;
+	for (const Song& s : m.songs) {
+		if (!s.allocated()) continue;
+		for (int r = 0; r < MAX_ROWS; ++r)
+			for (const NoteField& n : s.row(r).chn) {
+				if (n.instrument < 1 || n.instrument > MAX_INSTRUMENTS) continue;
+				const Instrument& ins = m.instruments[n.instrument - 1];
+				out.push_back({ins.name, ins.source});
+			}
+	}
+	return out;
+}
+
+static void test_instrument_moves(const char* project)
+{
+	auto m = std::make_unique<Module>();
+	CHECK(load_module(project, *m));
+	const auto before = note_instruments(*m);
+	CHECK(before.size() > 10);
+
+	const std::string tuba = m->instruments[4].name;
+	move_instrument(*m, 4, 0);  // up: slots 0..3 shift down one
+	CHECK(m->instruments[0].name == tuba);
+	CHECK(note_instruments(*m) == before);
+
+	const std::string first = m->instruments[0].name;
+	move_instrument(*m, 0, 9);  // down: slots 1..9 shift up one
+	CHECK(m->instruments[9].name == first);
+	CHECK(note_instruments(*m) == before);
+
+	swap_instruments(*m, 1, 13);
+	CHECK(note_instruments(*m) == before);
+
+	int sources = 0;
+	for (const Instrument& ins : m->instruments)
+		if (ins.has_source()) ++sources;
+	CHECK(sources == 7);  // test_features has seven samples; none lost or duplicated
+}
+
+int main(int argc, char** argv)
+{
+	if (argc > 1) test_instrument_moves(argv[1]);
+
 	auto m = std::make_unique<Module>();
 	SongEditor ed(*m);
 	Song& s = m->songs[0];

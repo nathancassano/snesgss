@@ -1,5 +1,8 @@
 #include "song.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace gss {
 
 const Row& Song::blank_row()
@@ -112,6 +115,58 @@ int song_duration_seconds(const Song& s)
 	if (!duration) return 0;
 	if (duration < UPDATE_RATE_HZ) return 1;
 	return duration / UPDATE_RATE_HZ;
+}
+
+namespace {
+
+// Rewrites the instrument number of every note in every song through map,
+// indexed by instrument number (0, no instrument, maps to itself).
+void renumber_instruments(Module& m, const uint8_t (&map)[256])
+{
+	for (Song& s : m.songs) {
+		if (!s.allocated()) continue;
+		for (Row& r : s.rows())
+			for (NoteField& n : r.chn) n.instrument = map[n.instrument];
+	}
+}
+
+void identity(uint8_t (&map)[256])
+{
+	for (int i = 0; i < 256; ++i) map[i] = (uint8_t)i;
+}
+
+}  // namespace
+
+void swap_instruments(Module& m, int a, int b)
+{
+	if (a == b || a < 0 || b < 0 || a >= MAX_INSTRUMENTS || b >= MAX_INSTRUMENTS) return;
+	std::swap(m.instruments[a], m.instruments[b]);
+
+	uint8_t map[256];
+	identity(map);
+	map[a + 1] = (uint8_t)(b + 1);
+	map[b + 1] = (uint8_t)(a + 1);
+	renumber_instruments(m, map);
+}
+
+void move_instrument(Module& m, int from, int to)
+{
+	if (from == to || from < 0 || to < 0 || from >= MAX_INSTRUMENTS || to >= MAX_INSTRUMENTS) return;
+
+	Instrument* ins = m.instruments;
+	uint8_t map[256];
+	identity(map);
+
+	// slots are 0-based, note instrument numbers 1-based
+	if (from < to) {
+		std::rotate(ins + from, ins + from + 1, ins + to + 1);
+		for (int slot = from + 1; slot <= to; ++slot) map[slot + 1] = (uint8_t)slot;  // each moves up one slot
+	} else {
+		std::rotate(ins + to, ins + from, ins + from + 1);
+		for (int slot = to; slot < from; ++slot) map[slot + 1] = (uint8_t)(slot + 2);  // each moves down one slot
+	}
+	map[from + 1] = (uint8_t)(to + 1);
+	renumber_instruments(m, map);
 }
 
 }  // namespace gss
