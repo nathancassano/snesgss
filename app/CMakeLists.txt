@@ -125,7 +125,7 @@ if(SNESGSS_BUILD_APP)
 		list(APPEND FONT_SOURCES ${out})
 	endforeach()
 
-	file(GLOB APP_SOURCES *.cpp)
+	file(GLOB APP_SOURCES CONFIGURE_DEPENDS *.cpp)
 	if(WIN32)
 		enable_language(RC)
 		list(APPEND APP_SOURCES snesgss.rc)  # icon and version information
