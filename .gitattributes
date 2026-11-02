@@ -1,0 +1,4 @@
+# Byte-exact data: never convert line endings.
+*.gsm -text
+*.gsi -text
+app/tests/golden/** -text
