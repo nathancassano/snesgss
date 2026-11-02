@@ -2,9 +2,11 @@
 // 97 columns per row, a blank separator line before each section marker and
 // before the song end, the view centered on the cursor row.
 #include <cstdio>
+#include <string>
 
 #include "app.h"
 #include "imgui.h"
+#include "theme.h"
 
 namespace gss {
 
@@ -29,24 +31,11 @@ const int COLUMN_AT[ROW_CHARS] = {
 	-1,
 };
 
-// The original's colors were Windows BGR values; these are the same colors.
-constexpr ImU32 rgb(int r, int g, int b) { return IM_COL32(r, g, b, 255); }
-const ImU32 COL_WHITE = rgb(255, 255, 255);
-const ImU32 COL_BLACK = rgb(0, 0, 0);
-const ImU32 COL_GRAY = rgb(128, 128, 128);
-const ImU32 COL_MEASURE = rgb(0xe8, 0xe8, 0xe8);
-const ImU32 COL_CURSOR_ROW = rgb(0xc0, 0xc0, 0xff);
-const ImU32 COL_MUTED = rgb(0xe0, 0xe0, 0xe0);
-const ImU32 COL_FACE = rgb(0xf0, 0xf0, 0xf0);
-
-// Selection darkens the background: red -32, green and blue -16.
-ImU32 darken(ImU32 c)
+// Background a selected field: one step lighter than its row.
+ImU32 selected_bg(ImU32 bg)
 {
-	int r = (int)(c & 255) - 32, g = (int)((c >> 8) & 255) - 16, b = (int)((c >> 16) & 255) - 16;
-	if (r < 0) r = 0;
-	if (g < 0) g = 0;
-	if (b < 0) b = 0;
-	return rgb(r, g, b);
+	const int r = (int)(bg & 255), g = (int)((bg >> 8) & 255), b = (int)((bg >> 16) & 255);
+	return theme::rgb(r + (0x2c - r) * 3 / 4 + 8, g + (0x3a - g) * 3 / 4 + 8, b + (0x52 - b) * 3 / 4 + 8);
 }
 
 }  // namespace
@@ -105,7 +94,8 @@ void App::draw_song_view()
 	pattern_lines_ = (int)(avail.y / char_h_);
 	if (pattern_lines_ < 2) pattern_lines_ = 2;
 
-	dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), COL_FACE);
+	dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), theme::BG);
+	dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + char_h_), theme::BAR);
 
 	auto cell = [&](int x, int y, const char* text, ImU32 fg, ImU32 bg) {
 		const float px = origin.x + x * char_w_, py = origin.y + y * char_h_;
@@ -115,25 +105,24 @@ void App::draw_song_view()
 		dl->AddText(ImVec2(px, py), fg, text);
 	};
 
-	// colors for one field, like RenderPatternColor
-	auto colors = [&](int row, int col, ImU32 bg, ImU32& fg_out, ImU32& bg_out) {
+	// colors for one field: each field type has its own color, empty fields
+	// and rows past the song end are dimmed, the cursor is inverted
+	auto colors = [&](int row, int col, ImU32 bg, ImU32 field, bool empty, ImU32& fg_out, ImU32& bg_out) {
 		if (ed.row_cur != row || ed.col_cur != col) {
-			fg_out = row < s.length ? COL_BLACK : COL_GRAY;
-			bg_out = bg;
-			if (ed.in_selection(row, col)) bg_out = darken(bg);
+			fg_out = (empty || row >= s.length) ? theme::EMPTY : field;
+			bg_out = ed.in_selection(row, col) ? selected_bg(bg) : bg;
 		} else {
-			fg_out = COL_WHITE;
-			bg_out = COL_BLACK;
+			fg_out = theme::ON_AMBER;
+			bg_out = theme::AMBER;
 		}
 	};
 
 	// header
-	cell(0, 0, " RowN Sp ", COL_BLACK, COL_WHITE);
+	cell(0, 0, " RowN Sp ", theme::FAINT, theme::BAR);
 	for (int chn = 0; chn < CHANNELS; ++chn) {
 		char h[16];
-		std::snprintf(h, sizeof(h), " CHANNEL%d ", chn + 1);
-		cell(9 + chn * 11, 0, h, ed.channel_mute[chn] ? COL_MUTED : COL_BLACK, COL_WHITE);
-		cell(9 + chn * 11 + 10, 0, " ", COL_BLACK, COL_WHITE);
+		std::snprintf(h, sizeof(h), ed.channel_mute[chn] ? " CH%d  mute " : " CHANNEL%d ", chn + 1);
+		cell(9 + chn * 11, 0, h, ed.channel_mute[chn] ? theme::EMPTY : theme::TEXT_SOFT, theme::BAR);
 	}
 
 	int row2x = pattern_top_row2x();
@@ -149,38 +138,51 @@ void App::draw_song_view()
 		if (row >= MAX_ROWS) break;
 
 		if (!(row2x & 1)) {
-			if (row && (s.row(row).marker || (s.length < MAX_ROWS - 1 && row == s.length))) ++y;  // separator line
+			if (row && (s.row(row).marker || (s.length < MAX_ROWS - 1 && row == s.length))) {  // separator line
+				// a divider labelled with the section name, or the song end
+				const bool end = !s.row(row).marker;
+				const std::string& label = end ? std::string("SONG END") : s.row(row).name;
+				const float py = origin.y + y * char_h_ + char_h_ / 2;
+				const float lx = origin.x + char_w_ * 10;
+				float tx = lx;
+				if (!label.empty()) {
+					dl->AddText(ImVec2(lx, origin.y + y * char_h_), end ? theme::FAINT : theme::LILAC, label.c_str());
+					tx += ImGui::CalcTextSize(label.c_str()).x + char_w_;
+				}
+				dl->AddLine(ImVec2(tx, py), ImVec2(origin.x + ROW_CHARS * char_w_, py), end ? theme::BORDER : theme::rgb(0x2f, 0x2a, 0x4a));
+				++y;
+			}
 		} else {
 			const Row& r = s.row(row);
 			if (r.marker) rowhl = 0;
 
-			ImU32 bg = !(rowhl % measure) ? COL_MEASURE : COL_WHITE;
-			if (row == ed.row_cur) bg = COL_CURSOR_ROW;
+			ImU32 bg = !(rowhl % (measure * 4)) ? theme::ROW_BAR : !(rowhl % measure) ? theme::ROW_BEAT : theme::BG;
+			if (row == ed.row_cur) bg = theme::ROW_CURSOR;
 
 			ImU32 fg, b;
 			char buf[16];
 			int x = 0;
 
-			colors(row, -1, bg, fg, b);
+			colors(row, -1, bg, theme::CYAN, false, fg, b);
 			cell(x, y, row == s.loop_start ? "L" : " ", fg, b);
 			x += 1;
 
-			colors(row, 0, bg, fg, b);
+			colors(row, 0, bg, theme::FAINT, false, fg, b);
 			std::snprintf(buf, sizeof(buf), "%04d", row);
 			cell(x, y, buf, fg, b);
 			x += 4;
 
-			colors(row, -1, bg, fg, b);
+			colors(row, -1, bg, theme::CYAN, false, fg, b);
 			cell(x, y, row == s.length ? "E" : " ", fg, b);
 			x += 1;
 
-			colors(row, 1, bg, fg, b);
+			colors(row, 1, bg, theme::LILAC, !r.speed, fg, b);
 			if (r.speed) std::snprintf(buf, sizeof(buf), "%02d", r.speed % 100);
 			else std::snprintf(buf, sizeof(buf), "..");
 			cell(x, y, buf, fg, b);
 			x += 2;
 
-			colors(row, -1, bg, fg, b);
+			colors(row, -1, bg, theme::TEXT, false, fg, b);
 			cell(x, y, " ", fg, b);
 			x += 1;
 
@@ -188,43 +190,43 @@ void App::draw_song_view()
 				const NoteField& n = r.chn[chn];
 				const int base = chn * 5 + 2;
 
-				colors(row, base, bg, fg, b);
+				colors(row, base, bg, theme::TEXT, n.note == 0, fg, b);
 				if (n.note == 0) std::snprintf(buf, sizeof(buf), "...");
 				else if (n.note == 1) std::snprintf(buf, sizeof(buf), "---");
 				else std::snprintf(buf, sizeof(buf), "%s%d", NOTE_NAMES[(n.note - 2) % 12], ((n.note - 2) / 12) % 10);
 				cell(x, y, buf, fg, b);
 				x += 3;
 
-				colors(row, base + 1, bg, fg, b);
+				colors(row, base + 1, bg, theme::AMBER, !n.instrument, fg, b);
 				if (n.instrument) std::snprintf(buf, sizeof(buf), "%02d", n.instrument % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, base + 2, bg, fg, b);
+				colors(row, base + 2, bg, theme::GREEN, n.volume == 255, fg, b);
 				if (n.volume != 255) std::snprintf(buf, sizeof(buf), "%02d", n.volume % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, base + 3, bg, fg, b);
+				colors(row, base + 3, bg, theme::CYAN, !n.effect, fg, b);
 				buf[0] = n.effect ? (char)n.effect : '.';
 				buf[1] = 0;
 				cell(x, y, buf, fg, b);
 				x += 1;
 
-				colors(row, base + 4, bg, fg, b);
+				colors(row, base + 4, bg, theme::CYAN, n.value == 255, fg, b);
 				if (n.value != 255) std::snprintf(buf, sizeof(buf), "%02d", n.value % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, -1, bg, fg, b);
+				colors(row, -1, bg, theme::TEXT, false, fg, b);
 				cell(x, y, " ", fg, b);
 				x += 1;
 			}
 
-			if ((!row || r.marker) && !r.name.empty()) cell(x, y, r.name.c_str(), COL_BLACK, COL_FACE);
+			if (!row && !r.name.empty()) cell(x + 1, y, r.name.c_str(), theme::LILAC, theme::BG);  // later names label their divider
 
 			++y;
 			++rowhl;

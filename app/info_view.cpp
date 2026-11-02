@@ -4,6 +4,7 @@
 #include "app.h"
 #include "brr.h"
 #include "imgui.h"
+#include "theme.h"
 
 namespace gss {
 
@@ -21,9 +22,9 @@ void App::draw_info()
 	const float height = 40;
 	const float ppb = width / 65536.0f;
 
-	const ImU32 sky = IM_COL32(0xa6, 0xca, 0xf0, 255), blue = IM_COL32(0, 0, 255, 255), yellow = IM_COL32(255, 255, 0, 255),
-	            lime = IM_COL32(0, 255, 0, 255), music_largest = IM_COL32(0xff, 0x80, 0x80, 255),
-	            music = IM_COL32(0xff, 0, 0, 255), face = IM_COL32(0xf0, 0xf0, 0xf0, 255), black = IM_COL32(0, 0, 0, 255);
+	const ImU32 sky = theme::rgb(0x3b, 0x45, 0x58), blue = theme::BLUE, yellow = theme::AMBER, lime = theme::GREEN,
+	            music_largest = theme::rgb(0x6b, 0x5d, 0xa8), music = theme::LILAC, face = theme::rgb(0x1a, 0x1f, 0x2a),
+	            black = theme::rgb(0x3a, 0x42, 0x54);
 
 	auto rect = [&](float x0, float x1, ImU32 fill) {
 		dl->AddRectFilled(ImVec2(o.x + x0, o.y), ImVec2(o.x + x1, o.y + height), fill);

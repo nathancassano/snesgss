@@ -30,7 +30,7 @@ public:
 	bool quit_requested() const { return quit_; }
 
 private:
-	enum Tab { TAB_SONG, TAB_SONG_LIST, TAB_INSTRUMENTS, TAB_INFO };
+	enum Tab { TAB_SONG, TAB_INSTRUMENTS, TAB_INFO };
 
 	// --- playback (app.cpp) ---
 	void play_song(Song& s, int start_row, bool mute, int one_sample);
@@ -43,7 +43,11 @@ private:
 	bool open_module(const std::string& path);
 	bool save_module(const std::string& path);
 	bool export_to(const std::string& dir);
-	void samples_changed() { compiler_.invalidate_samples(); }
+	void samples_changed()
+	{
+		compiler_.invalidate_samples();
+		mark_dirty();
+	}
 	void update_title();
 
 	// --- file dialogs: SDL calls back on any thread, results run in frame() ---
@@ -56,8 +60,12 @@ private:
 
 	// --- views ---
 	void draw_menu();
+	void draw_workspace();       // workspace.cpp: the layout of everything below
+	void draw_transport();
+	void draw_sidebar();
+	void draw_center();          // pattern, instrument editor or memory (F1, F3, F4)
+	void draw_status_bar();
 	void draw_song_view();       // song_view.cpp
-	void draw_song_list();       // song_list_view.cpp
 	void draw_instruments();     // instrument_view.cpp
 	void draw_info();            // info_view.cpp
 	void draw_dialogs();         // dialogs.cpp
@@ -85,6 +93,9 @@ private:
 	// --- instrument operations (instrument_view.cpp) ---
 	void clear_instrument(int ins);
 	void swap_instruments(int a, int b);  // slots, 0-based
+	// Moves slot from to slot to, shifting the slots in between; every note in
+	// every song is renumbered so it keeps playing the same instrument.
+	void move_instrument(int from, int to);
 	void cleanup_instruments();
 
 	SDL_Window* window_ = nullptr;
@@ -108,6 +119,12 @@ private:
 	Tab tab_request_ = TAB_SONG;
 	bool tab_requested_ = true;
 	bool quit_ = false;
+
+	// memory statistics, recompiled shortly after the last change
+	void mark_dirty();
+	void refresh_stats();
+	bool stats_dirty_ = true;
+	Uint64 dirty_at_ = 0;
 
 	// pattern view state
 	float char_w_ = 8, char_h_ = 16;

@@ -11,6 +11,7 @@
 #include "importers.h"
 #include "modal.h"
 #include "song.h"
+#include "theme.h"
 
 extern const unsigned char font_cousine_regular[];
 extern const size_t font_cousine_regular_size;
@@ -79,10 +80,8 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;  // nothing to persist yet
 
-	ImGui::StyleColorsLight();
 	ImGuiStyle& style = ImGui::GetStyle();
-	style.WindowRounding = 0;
-	style.FrameRounding = 2;
+	theme::apply(style);
 	style.ScaleAllSizes(ui_scale_);
 	style.FontScaleDpi = ui_scale_;
 
@@ -154,6 +153,7 @@ void App::new_module()
 	module_path_.clear();
 	module_name_ = "untitled.gsm";
 	compile_after_open(*module_, compiler_);
+	mark_dirty();
 	update_title();
 }
 
@@ -171,6 +171,7 @@ bool App::open_module(const std::string& path)
 	module_path_ = path;
 	module_name_ = file_name(path);
 	compile_after_open(*module_, compiler_);
+	mark_dirty();
 	update_title();
 	return true;
 }
@@ -391,6 +392,7 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 		break;
 	}
 
+	mark_dirty();
 	update_title();
 }
 
@@ -421,8 +423,12 @@ void App::event(const SDL_Event& e)
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 		if (e.window.windowID == SDL_GetWindowID(window_)) quit_ = true;
 		break;
-	case SDL_EVENT_KEY_DOWN: key_down(e.key); break;
+	case SDL_EVENT_KEY_DOWN:
+		key_down(e.key);
+		mark_dirty();
+		break;
 	case SDL_EVENT_KEY_UP: key_up(e.key); break;
+	case SDL_EVENT_MOUSE_BUTTON_UP: mark_dirty(); break;
 	default: break;
 	}
 }
@@ -495,24 +501,6 @@ void App::draw_menu()
 		ImGui::EndMenu();
 	}
 
-	ImGui::TextDisabled("|");
-	if (ImGui::MenuItem("Play start [F5]")) play_song(editor_->song(), 0, true, -1);
-	if (ImGui::MenuItem("Play cur [F7]")) play_song(editor_->song(), editor_->row_cur, true, -1);
-	if (ImGui::MenuItem("Stop [F8]")) stop();
-	ImGui::TextDisabled("|");
-
-	char label[32];
-	std::snprintf(label, sizeof(label), "Octave:%d###octave", editor_->octave);
-	if (ImGui::BeginMenu(label)) {
-		for (int o = 1; o <= 8; ++o) {
-			char n[4];
-			std::snprintf(n, sizeof(n), "%d", o);
-			if (ImGui::MenuItem(n, nullptr, editor_->octave == o)) editor_->octave = o;
-		}
-		ImGui::EndMenu();
-	}
-	std::snprintf(label, sizeof(label), "Autostep:%d###autostep", editor_->auto_step);
-	if (ImGui::MenuItem(label)) editor_->change_auto_step(1);
 
 	ImGui::EndMainMenuBar();
 }
@@ -521,6 +509,8 @@ void App::frame()
 {
 	run_pending();
 
+	if (stats_dirty_ && SDL_GetTicks() >= dirty_at_ + 300) refresh_stats();
+
 	ImGui_ImplSDLRenderer3_NewFrame();
 	ImGui_ImplSDL3_NewFrame();
 	ImGui::NewFrame();
@@ -528,41 +518,7 @@ void App::frame()
 
 	draw_menu();
 
-	const ImGuiViewport* vp = ImGui::GetMainViewport();
-	ImGui::SetNextWindowPos(vp->WorkPos);
-	ImGui::SetNextWindowSize(vp->WorkSize);
-	ImGui::Begin("main", nullptr,
-	             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-	                 ImGuiWindowFlags_NoBringToFrontOnFocus);
-
-	if (ImGui::BeginTabBar("tabs")) {
-		static const char* names[] = {"Song [F1]", "Song list [F2]", "Instruments [F3]", "Info [F4]"};
-		for (int t = 0; t < 4; ++t) {
-			ImGuiTabItemFlags flags = (tab_requested_ && tab_request_ == t) ? ImGuiTabItemFlags_SetSelected : 0;
-			if (ImGui::BeginTabItem(names[t], nullptr, flags)) {
-				if (tab_ != t) {
-					tab_ = (Tab)t;
-					// entering these tabs recompiled sizes in the original
-					if (tab_ == TAB_SONG_LIST) compiler_.compile_all_songs(*module_);
-					if (tab_ == TAB_INFO) {
-						compiler_.compile_all_songs(*module_);
-						compiler_.spc_compile(*module_, editor_->song(), 0, false, true, -1);
-					}
-				}
-				switch (tab_) {
-				case TAB_SONG: draw_song_view(); break;
-				case TAB_SONG_LIST: draw_song_list(); break;
-				case TAB_INSTRUMENTS: draw_instruments(); break;
-				case TAB_INFO: draw_info(); break;
-				}
-				ImGui::EndTabItem();
-			}
-		}
-		tab_requested_ = false;
-		ImGui::EndTabBar();
-	}
-
-	ImGui::End();
+	draw_workspace();
 
 	draw_dialogs();
 
@@ -572,7 +528,7 @@ void App::frame()
 	update_title();
 
 	SDL_SetRenderScale(renderer_, ImGui::GetIO().DisplayFramebufferScale.x, ImGui::GetIO().DisplayFramebufferScale.y);
-	SDL_SetRenderDrawColor(renderer_, 240, 240, 240, 255);
+	SDL_SetRenderDrawColor(renderer_, 0x0f, 0x11, 0x17, 255);
 	SDL_RenderClear(renderer_);
 	ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
 	SDL_RenderPresent(renderer_);

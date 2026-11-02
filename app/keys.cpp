@@ -84,7 +84,6 @@ void App::key_down(const SDL_KeyboardEvent& k)
 	if (!ctrl && !shift) {
 		switch (k.key) {
 		case SDLK_F1: select_tab(TAB_SONG); return;
-		case SDLK_F2: select_tab(TAB_SONG_LIST); return;
 		case SDLK_F3: select_tab(TAB_INSTRUMENTS); return;
 		case SDLK_F4: select_tab(TAB_INFO); return;
 		case SDLK_F5: play_song(ed.song(), 0, true, -1); return;
