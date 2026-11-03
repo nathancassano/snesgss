@@ -537,8 +537,54 @@ struct XmCell {
 	int note = 0, ins = 0, vol = 0, fx = 0, param = 0;
 };
 
-struct XmDefaults {  // an instrument's, from the sample its keymap plays for C-4
+struct XmEnvelope {  // FT2's: up to 12 points of (tick, value 0..64)
+	bool on = false;
+	int points = 0, x[12] = {}, y[12] = {};
+	int sustain = -1, loop_start = -1, loop_end = -1;  // point numbers, -1 if unused
+
+	double value(int pos) const
+	{
+		if (points <= 0) return 64;
+		if (pos <= x[0]) return y[0];
+		for (int i = 1; i < points; ++i)
+			if (pos < x[i])
+				return x[i] > x[i - 1] ? y[i - 1] + (double)(y[i] - y[i - 1]) * (pos - x[i - 1]) / (x[i] - x[i - 1]) : y[i];
+		return y[points - 1];
+	}
+
+	// One tick on: it holds at the sustain point until the key is released,
+	// and goes from the loop end back to the loop start.
+	void step(int& pos, bool key_on) const
+	{
+		if (points <= 0) return;
+		if (key_on && sustain >= 0 && pos == x[sustain]) return;
+		++pos;
+		if (loop_end >= 0 && pos == x[loop_end]) pos = x[loop_start];
+		if (pos > x[points - 1]) pos = x[points - 1];
+	}
+};
+
+XmEnvelope read_xm_envelope(const u8* at, int points, int sustain, int loop_start, int loop_end, int type)
+{
+	XmEnvelope e;
+	e.points = std::clamp(points, 0, 12);
+	e.on = (type & 1) && e.points > 0;
+	for (int i = 0; i < e.points; ++i) {
+		e.x[i] = rd_word_lh(at + i * 4);
+		e.y[i] = std::min(rd_word_lh(at + i * 4 + 2), 64);
+	}
+	if ((type & 2) && sustain < e.points) e.sustain = sustain;
+	if ((type & 4) && loop_start <= loop_end && loop_end < e.points) {
+		e.loop_start = loop_start;
+		e.loop_end = loop_end;
+	}
+	return e;
+}
+
+struct XmDefaults {  // an instrument's; volume and pan from the sample its keymap plays for C-4
 	int vol = 64, pan = 128;
+	XmEnvelope vol_env, pan_env;
+	int fadeout = 0;  // after a key off, the volume falls by this many 32768ths a tick
 };
 
 struct XmChannel {
@@ -549,6 +595,11 @@ struct XmChannel {
 	// effect memories (an effect with parameter 0 reuses the last)
 	int up = 0, down = 0, fine_up = 0, fine_down = 0, xfine_up = 0, xfine_down = 0;
 	int porta = 0, vib_speed = 0, vib_depth = 0, vol_slide = 0, fine_vol_up = 0, fine_vol_down = 0, pan_slide = 0;
+	// the instrument's envelopes, played out row by row (with samples)
+	int ins = 0;  // 1-based
+	int env_pos = 0, pan_env_pos = 0, fade = 32768;
+	bool key_on = false;
+	bool silent = true;  // released to nothing and keyed off in the driver
 
 	struct Driver {  // what the driver was told; it starts channels this way
 		int slide = 0;  // signed
@@ -575,15 +626,27 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 	const bool porta_row = fx == 0x3 || fx == 0x5 || v >= 0xf0;
 	auto skip = [&](const char* what) { ++skipped[what]; };
 
-	if (c.ins) {  // an instrument number resets the volume and pan
+	if (c.ins) {  // an instrument number resets the volume, pan and envelopes
 		f.instrument = (uint8_t)c.ins;
 		const XmDefaults d = c.ins <= (int)defaults.size() ? defaults[c.ins - 1] : XmDefaults{};
 		ch.vol = samples ? 64 : d.vol;  // with samples, the volume is in the instrument
 		ch.pan = d.pan;
+		ch.ins = c.ins;
+		ch.env_pos = ch.pan_env_pos = 0;
+		ch.fade = 32768;
+		ch.key_on = true;
 	}
+	// With samples, the instrument's volume envelope plays out in the volumes
+	// and a key off releases it, where the driver's key off would cut the note
+	// (FT2 cuts it too without an envelope). Without, the instruments are the
+	// module's own.
+	const XmDefaults* inst = samples && ch.ins > 0 && ch.ins <= (int)defaults.size() ? &defaults[ch.ins - 1] : nullptr;
+	const bool vol_env = inst && inst->vol_env.on;
+	const bool key_off = c.note == 97 || (fx == 0x14 && p < r.speed && !(c.note > 0 && c.note < 97));  // or Kxx at tick xx
 
-	if (c.note == 97) {
-		f.note = 1;
+	if (key_off) {
+		if (vol_env) ch.key_on = false;
+		else f.note = 1;
 	} else if (c.note > 0 && c.note < 97) {
 		// Without samples, notes go two octaves up, for samples prepared
 		// the SNES GSS way (32 kHz, B +21 cents). With the XM's own samples,
@@ -592,7 +655,10 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		note = std::clamp(note, 2, 2 + 12 * 8 - 1);
 		f.note = (uint8_t)note;
 		ch.target = note;
-		if (!porta_row) ch.note = note;
+		if (!porta_row) {
+			ch.note = note;
+			ch.silent = false;
+		}
 	}
 
 	bool explicit_vol = false, vibrato = false, cut = false;
@@ -669,9 +735,7 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		default: skip("other effects"); break;
 		}
 		break;
-	case 0x14:  // Kxx: key off at tick xx
-		if (p < r.speed && !(c.note > 0 && c.note < 97)) f.note = 1;
-		break;
+	case 0x14: break;  // Kxx: key off at tick xx, done above
 	case 0x15: skip("envelope position"); break;
 	case 0x19:  // Pxy: right x or left y a tick
 		if (p) ch.pan_slide = p;
@@ -692,14 +756,38 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 	default: skip("other effects"); break;
 	}
 
-	// volume: 0..64, scaled by the global volume, to the editor's 0..99
+	// The envelopes, at the start of the row, and on to its end. On the row
+	// an envelope starts, its peak over the row, so a quick rise isn't lost.
+	double env = 64, fade = 1, pan_env = 32;
+	if (inst) {
+		const bool started = c.ins != 0;
+		env = inst->vol_env.on ? inst->vol_env.value(ch.env_pos) : 64;
+		fade = vol_env ? ch.fade / 32768.0 : 1;
+		pan_env = inst->pan_env.on ? inst->pan_env.value(ch.pan_env_pos) : 32;
+		for (int t = 0; t < r.speed * r.repeat; ++t) {
+			inst->vol_env.step(ch.env_pos, ch.key_on);
+			inst->pan_env.step(ch.pan_env_pos, ch.key_on);
+			if (vol_env && !ch.key_on) ch.fade = std::max(0, ch.fade - inst->fadeout);
+			if (started && inst->vol_env.on) env = std::max(env, inst->vol_env.value(ch.env_pos));
+		}
+	}
+
+	// volume: 0..64, scaled by the envelope, fadeout and global volume, to
+	// the editor's 0..99
 	ch.vol = std::clamp(ch.vol, 0, 64);
-	const int volume = (int)std::lround(ch.vol * r.gvol / 64.0 * 99.0 / 64.0);
-	if (explicit_vol || volume != ch.sent.volume) {
+	const int volume = (int)std::lround(ch.vol * r.gvol / 64.0 * env / 64.0 * fade * 99.0 / 64.0);
+	if (!(vol_env && ch.silent) && (explicit_vol || volume != ch.sent.volume)) {
 		f.volume = (uint8_t)volume;
 		ch.sent.volume = volume;
 	}
 	if (cut) ch.vol = 0;  // silent from the next row
+
+	// a release that ends in silence by the end of the row: the driver's key off
+	if (vol_env && !ch.key_on && !ch.silent && f.note == 0 &&
+	    (ch.fade == 0 || inst->vol_env.value(ch.env_pos) == 0)) {
+		f.note = 1;
+		ch.silent = true;
+	}
 
 	// pitch slides: the row's total, spread over the row
 	int slide_rate = 0;
@@ -731,7 +819,8 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 	}
 
 	ch.pan = std::clamp(ch.pan, 0, 255);
-	const int pan = std::min(99, (int)std::lround(ch.pan * 100 / 256.0));
+	const int panned = std::clamp((int)std::lround(ch.pan + (pan_env - 32) * (128 - std::abs(ch.pan - 128)) / 32.0), 0, 255);
+	const int pan = std::min(99, (int)std::lround(panned * 100 / 256.0));
 
 	auto send = [&](char e, int value) {
 		f.effect = (uint8_t)e;
@@ -791,12 +880,21 @@ std::vector<XmDefaults> read_xm_defaults(const Bytes& in, long long pp)
 		const int keymap_c4 = xm[pp + 33 + 48];
 		if (sample_header_size < 40) break;
 		const int pick = keymap_c4 < count ? keymap_c4 : 0;
+		if (header_size >= 241 && in.has(pp, 241)) {
+			const u8* i = &xm[pp];
+			out[k].vol_env = read_xm_envelope(i + 129, i[225], i[227], i[228], i[229], i[233]);
+			out[k].pan_env = read_xm_envelope(i + 177, i[226], i[230], i[231], i[232], i[234]);
+			out[k].fadeout = rd_word_lh(i + 239);
+		}
 		const long long headers = pp + header_size;
 		long long data = headers + (long long)count * sample_header_size;
 		for (int j = 0; j < count; ++j) {
 			const long long h = headers + (long long)j * sample_header_size;
 			if (!in.has(h, 40)) return out;
-			if (j == pick) out[k] = {std::min<int>(xm[h + 12], 64), xm[h + 15]};
+			if (j == pick) {
+				out[k].vol = std::min<int>(xm[h + 12], 64);
+				out[k].pan = xm[h + 15];
+			}
 			data += (unsigned)rd_dword_lh(&xm[h]);
 		}
 		pp = data;

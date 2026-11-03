@@ -51,6 +51,12 @@ static void be16(std::string& s, int v) { u8(s, v >> 8); u8(s, v); }
 static void be32(std::string& s, int v) { be16(s, v >> 16); be16(s, v); }
 static void bytes(std::string& s, std::initializer_list<int> l) { for (int v : l) u8(s, v); }
 
+static void set_le16(std::string& s, size_t off, int v)
+{
+	s[off] = (char)(v & 255);
+	s[off + 1] = (char)((v >> 8) & 255);
+}
+
 static void set_le32(std::string& s, size_t off, int v)
 {
 	for (int i = 0; i < 4; ++i) s[off + i] = (char)((v >> (8 * i)) & 255);
@@ -600,6 +606,81 @@ static void test_xm_fx_flow()
 	CHECK_EQ(s.row(2).chn[0].note, 64);
 	CHECK_EQ(s.row(3).chn[0].note, 65);
 	CHECK(s.row(2).marker);
+}
+
+// make_xm_fx() rows with two instruments, each a 16-frame looped 8-bit
+// sample: 1 with envelopes, 2 without.
+static std::string make_xm_env(const XmRows& rows)
+{
+	std::string x = make_xm_fx({0}, {rows});
+	x[60 + 12] = 2;  // instruments
+	for (int k = 0; k < 2; ++k) {
+		std::string h(263, '\0');
+		h[0] = (char)263;
+		h[1] = 1;
+		h[27] = 1;   // one sample
+		h[29] = 40;  // sample header size
+		if (k == 0) {
+			// volume: (0,64) (12,32) (24,32) (48,0), sustain at point 2; fadeout 4096
+			const int vol[] = {0, 64, 12, 32, 24, 32, 48, 0};
+			for (int i = 0; i < 8; ++i) set_le16(h, 129 + i * 2, vol[i]);
+			const int pan[] = {0, 32, 6, 64};  // pan: from the centre to the right
+			for (int i = 0; i < 4; ++i) set_le16(h, 177 + i * 2, pan[i]);
+			h[225] = 4;  // volume points
+			h[226] = 2;  // pan points
+			h[227] = 2;  // volume sustain point
+			h[233] = 3;  // volume envelope on, with sustain
+			h[234] = 1;  // pan envelope on
+			set_le16(h, 239, 4096);
+		}
+		x += h;
+		std::string smp(40, '\0');
+		smp[0] = 16;      // frames
+		smp[8] = 16;      // loop length
+		smp[12] = 64;     // volume
+		smp[14] = 1;      // forward loop
+		smp[15] = (char)128;
+		x += smp;
+		for (int i = 0; i < 16; ++i) x += (char)(i & 1 ? -40 : 40);  // delta-coded square wave
+	}
+	return x;
+}
+
+static void test_xm_envelopes()
+{
+	// speed 6: a row is 6 ticks
+	XmRows rows(10, {XmC{}, XmC{}});
+	rows[0] = {XmC{49, 1}, XmC{49, 2}};
+	rows[6] = {XmC{97}, XmC{97}};  // key offs
+	Module m;
+	CHECK(import_xm(make_xm_env(rows), m, 0, false, true));
+	const Song& s = m.songs[0];
+	auto vol = [&](int row) { return (int)s.row(row).chn[0].volume; };
+
+	CHECK_EQ(vol(0), 255);  // 64: full, as the driver starts
+	CHECK_EQ(vol(1), 74);   // tick 6: 48
+	CHECK_EQ(vol(2), 50);   // tick 12: 32, held from the sustain point on
+	CHECK_EQ(vol(3), 255);
+	CHECK_EQ(vol(6), 255);  // the key off releases it: still 32 at its start...
+	CHECK_EQ(s.row(6).chn[0].note, 0);  // ...and no key off for the driver yet
+	CHECK_EQ(vol(7), 9);    // 24 at a quarter fade
+	CHECK_EQ(s.row(7).chn[0].note, 1);  // faded out by the row's end: now the key off
+	CHECK_EQ(vol(8), 255);
+
+	// the pan envelope: right by tick 6
+	CHECK_EQ(s.row(0).chn[0].effect, 0);
+	CHECK_EQ(s.row(1).chn[0].effect, 'S');
+	CHECK_EQ(s.row(1).chn[0].value, 99);
+
+	// no envelope: a key off cuts, as it does in FT2
+	CHECK_EQ(s.row(6).chn[1].note, 1);
+	CHECK_EQ(s.row(1).chn[1].volume, 255);
+
+	// without samples the instruments are the module's own: no envelopes
+	Module own;
+	CHECK(import_xm(make_xm_env(rows), own, 0, false, false));
+	CHECK_EQ(own.songs[0].row(6).chn[0].note, 1);
+	CHECK_EQ(own.songs[0].row(1).chn[0].volume, 255);
 }
 
 // make_xm() plus three instruments: 1 "Sine" (8-bit, forward loop, finetune
@@ -1189,6 +1270,7 @@ int main()
 	test_xm_fx_pitch();
 	test_xm_fx_other();
 	test_xm_fx_flow();
+	test_xm_envelopes();
 	test_xm_samples();
 	test_xm_errors();
 	test_midi_format0();
