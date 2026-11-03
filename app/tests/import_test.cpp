@@ -705,9 +705,10 @@ static void test_xm_samples()
 	CHECK_EQ(sine.wav_loop_start, 16);
 	CHECK_EQ(sine.source_volume, 128);
 	CHECK_EQ(sine.source_rate, 8344);
-	bool exact = true;
-	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == SINE[i] * 256;
+	bool exact = true;  // faded in over 2 ms, 17 frames, then the XM's samples
+	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == (i < 17 ? SINE[i] * 256 * i / 17 : SINE[i] * 256);
 	CHECK(exact);
+	CHECK_EQ(sine.source[0], 0);
 
 	// 3: the keymap's sample; ping-pong unrolled (60 + 38 = 98 frames), then an
 	// octave down to the driver's C-4: 98 x 8343.75/16726 rounds to 49

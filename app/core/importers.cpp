@@ -472,6 +472,12 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 					}
 				}
 
+				// FT2 ramps a note in; the SNES starts it at full level, so a
+				// sample that doesn't start at zero (many rest on a DC offset)
+				// clicks at every note. Fade its first 2 ms in.
+				const int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
+				for (int i = 0; i < fade; ++i) pcm[(size_t)i] = (int16_t)(pcm[(size_t)i] * i / fade);
+
 				const int len = (int)pcm.size();
 				ins.source = pcm;
 				if (ins.source.size() < 16) ins.source.resize(16, 0);  // the model's minimum
