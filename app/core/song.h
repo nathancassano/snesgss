@@ -9,6 +9,13 @@ namespace gss {
 
 bool row_is_empty(const Song& s, int row, bool marker);
 bool song_is_empty(const Song& s);  // rows 0..length-1, markers count
+// A song slot in use: it has notes, a name of its own, or is a sound effect.
+// (song_is_empty() only looks at notes, so a renamed song still counts as
+// empty for export.)
+bool song_used(const Song& s);
+// The slot after the last song in use, where an import adds its songs;
+// MAX_SONGS if there is none.
+int song_append_slot(const Module& m);
 bool channel_is_empty(const Song& s, int chn);  // no notes in 0..length-1
 int song_find_last_row(const Song& s);  // markers ignored, 0 if empty
 void song_clean_up(Song& s);  // drop repeated instrument/volume values

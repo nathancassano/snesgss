@@ -1020,12 +1020,60 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 		const long long pp = xm_instruments_offset(in, header_size);
 		if (pp < 0) return fail(message, truncated);
 		if (!read_xm_samples(in, pp, imported, message)) return false;
+
+		// The XM's instruments go after the last slot in use (one with a
+		// sample, or one a song that stays plays), so the songs already in
+		// the module keep theirs. In XM order, they take a slot each if they
+		// have a sample or the imported notes play them.
+		std::vector<bool> replaced(MAX_SONGS, false);
+		for (size_t i = 0; i < out.size(); ++i) replaced[(size_t)song_cur + i] = true;
+		int base = 0;
+		for (int i = 0; i < MAX_INSTRUMENTS; ++i)
+			if (m.instruments[i].has_source()) base = i + 1;
+		for (int i = 0; i < MAX_SONGS; ++i) {
+			const Song& t = m.songs[i];
+			if (replaced[(size_t)i] || !t.allocated()) continue;
+			for (int r = 0; r < MAX_ROWS; ++r)
+				for (const NoteField& n : t.row(r).chn) base = std::max(base, (int)n.instrument);
+		}
+
+		std::vector<bool> needed(256, false);
+		for (const XmSample& x : imported) needed[(size_t)x.slot] = true;
+		for (const Song& t : out)
+			if (t.allocated())
+				for (int r = 0; r < MAX_ROWS; ++r)
+					for (const NoteField& n : t.row(r).chn)
+						if (n.instrument) needed[(size_t)n.instrument - 1] = true;
+
+		std::vector<int> slot_of(256, -1);
+		int next = base;
+		for (size_t k = 0; k < needed.size(); ++k)
+			if (needed[k]) slot_of[k] = next++;
+		if (next > MAX_INSTRUMENTS) {
+			const int free = MAX_INSTRUMENTS - base;
+			const std::string error = "Not enough free instrument slots: the XM needs " + std::to_string(next - base) +
+			                          ", and " + std::to_string(free) + (free == 1 ? " is" : " are") +
+			                          " free after slot " + std::to_string(base) + ", the last in use.";
+			return fail(message, error.c_str());
+		}
+
+		for (Song& t : out)
+			if (t.allocated())
+				for (int r = 0; r < MAX_ROWS; ++r)
+					for (NoteField& n : t.row_mut(r).chn)
+						if (n.instrument) n.instrument = (uint8_t)(slot_of[(size_t)n.instrument - 1] + 1);
+		for (XmSample& x : imported) x.slot = slot_of[(size_t)x.slot];
+		if (info && next > base) {
+			info->first_slot = base;
+			info->last_slot = next - 1;
+		}
 	}
 
 	// Each song was built from a cleared one (SongClear() in the original).
 	for (size_t i = 0; i < out.size(); ++i) m.songs[song_cur + (int)i] = std::move(out[i]);
 	for (XmSample& x : imported) m.instruments[x.slot] = std::move(x.ins);
 	if (info) {
+		info->songs = (int)out.size();
 		info->instruments_filled = (int)imported.size();
 		std::vector<std::pair<int, std::string>> list;
 		for (const auto& [what, n] : skipped) list.push_back({-n, what});

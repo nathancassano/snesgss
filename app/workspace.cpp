@@ -81,11 +81,6 @@ void section_heading(const char* text)
 	ImGui::PopStyleColor();
 }
 
-// A song slot in use: it has notes, a name of its own, or is a sound effect.
-// (song_is_empty() only looks at notes, so a renamed song still counts as
-// empty for export.)
-bool song_used(const Song& s) { return !song_is_empty(s) || s.effect || s.name != "untitled"; }
-
 // The song list shows every slot up to the last one in use (or the current
 // song), so song numbers never shift, then one slot to start a new song.
 int song_list_end(const Module& m, int song_cur)

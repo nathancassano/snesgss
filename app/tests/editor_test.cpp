@@ -172,6 +172,21 @@ static void test_delete_instrument(const char* project)
 	CHECK(!m->instruments[MAX_INSTRUMENTS - 1].has_source());
 }
 
+static void test_song_append_slot()
+{
+	auto m = std::make_unique<Module>();
+	CHECK(song_append_slot(*m) == 0);  // a new module: its untitled song 1
+	m->songs[0].row_mut(0).chn[0].note = 50;
+	CHECK(song_append_slot(*m) == 1);
+	m->songs[4].name = "named";  // a gap stays: imports go after the last in use
+	CHECK(song_append_slot(*m) == 5);
+	m->songs[4].name = "untitled";
+	m->songs[4].effect = true;
+	CHECK(song_append_slot(*m) == 5);
+	m->songs[MAX_SONGS - 1].row_mut(0).chn[0].note = 50;
+	CHECK(song_append_slot(*m) == MAX_SONGS);  // none free
+}
+
 static void test_song_play_row()
 {
 	auto m = std::make_unique<Module>();
@@ -208,6 +223,7 @@ int main(int argc, char** argv)
 	if (argc > 1) test_delete_instrument(argv[1]);
 	test_delete_song();
 	test_song_play_row();
+	test_song_append_slot();
 	test_sound_effect_channels();
 	if (argc > 1) test_instrument_moves(argv[1]);
 

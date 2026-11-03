@@ -667,16 +667,35 @@ static std::string make_xm_with_samples()
 
 static void test_xm_samples()
 {
+	// In use: slot 1 has a sample, song 2 plays slot 3. Song 1, which the
+	// import replaces, doesn't count. So the XM's instruments start at slot 4.
 	Module m;
+	m.instruments[0].name = "Existing";
+	m.instruments[0].source.assign(16, 100);
 	m.instruments[1].name = "keep";
+	m.songs[1].row_mut(5).chn[2].instrument = 3;
+	m.songs[0].row_mut(5).chn[2].instrument = 40;
 	std::string msg;
 	XmImportInfo info;
 	CHECK(import_xm(make_xm_with_samples(), m, 0, false, true, &msg, &info));
 	CHECK_STR(msg, "");
 	CHECK_EQ(info.instruments_filled, 2);
+	CHECK_EQ(info.first_slot, 3);
+	CHECK_EQ(info.last_slot, 5);
+	CHECK_STR(m.instruments[0].name, "Existing");  // the module's own, untouched
+	CHECK_STR(m.instruments[1].name, "keep");
+	CHECK(!m.instruments[2].has_source());
+	CHECK_EQ(m.songs[1].row(5).chn[2].instrument, 3);
+
+	// XM instruments 1 and 3 have samples, 5 is only played by the notes
+	// (2 neither): they take slots 4, 5 and 6, and the notes follow
+	CHECK_EQ(m.songs[0].row(0).chn[0].instrument, 4);
+	CHECK_EQ(m.songs[0].row(1).chn[1].instrument, 6);
+	CHECK_EQ(m.songs[0].row(3).chn[0].instrument, 4);
+	CHECK(!m.instruments[5].has_source());
 
 	// 1: forward loop, data after the loop dropped, no retune needed
-	const Instrument& sine = m.instruments[0];
+	const Instrument& sine = m.instruments[3];
 	CHECK_STR(sine.name, "Sine");
 	CHECK_EQ(sine.source_length, 48);
 	CHECK_EQ(sine.length, 48);
@@ -690,13 +709,9 @@ static void test_xm_samples()
 	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == SINE[i] * 256;
 	CHECK(exact);
 
-	// 2: no samples, slot left alone
-	CHECK_STR(m.instruments[1].name, "keep");
-	CHECK(!m.instruments[1].has_source());
-
 	// 3: the keymap's sample; ping-pong unrolled (60 + 38 = 98 frames), then an
 	// octave down to the driver's C-4: 98 x 8343.75/16726 rounds to 49
-	const Instrument& bass = m.instruments[2];
+	const Instrument& bass = m.instruments[4];
 	CHECK_STR(bass.name, "Bass");
 	CHECK_EQ(bass.source_length, 49);
 	CHECK(bass.loop_enable);
@@ -710,6 +725,16 @@ static void test_xm_samples()
 	CHECK(import_xm(make_xm_with_samples(), legacy, 0, false, false));
 	CHECK_EQ(legacy.songs[0].row(0).chn[0].note, 74);  // notes only: two octaves up
 	CHECK(!legacy.instruments[0].has_source());
+	CHECK_EQ(legacy.songs[0].row(0).chn[0].instrument, 1);  // and the XM's own numbers
+
+	// not enough room after the last slot in use: nothing changes
+	Module full_slots;
+	full_slots.instruments[97].source.assign(16, 100);
+	full_slots.songs[0].name = "keep";
+	CHECK(!import_xm(make_xm_with_samples(), full_slots, 0, false, true, &msg));
+	CHECK_STR(msg, "Not enough free instrument slots: the XM needs 3, and 1 is free after slot 98, the last in use.");
+	CHECK_STR(full_slots.songs[0].name, "keep");
+	CHECK(!full_slots.instruments[98].has_source());
 
 	// a file cut anywhere in the sample data changes nothing
 	const std::string full = make_xm_with_samples();

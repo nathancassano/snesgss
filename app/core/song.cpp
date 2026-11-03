@@ -103,6 +103,15 @@ void song_clean_up(Song& s)
 	}
 }
 
+bool song_used(const Song& s) { return !song_is_empty(s) || s.effect || s.name != "untitled"; }
+
+int song_append_slot(const Module& m)
+{
+	for (int i = MAX_SONGS - 1; i >= 0; --i)
+		if (song_used(m.songs[i])) return i + 1;
+	return 0;
+}
+
 int song_duration_seconds(const Song& s)
 {
 	const int length = song_find_last_row(s);

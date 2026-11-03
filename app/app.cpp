@@ -405,17 +405,31 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			break;
 		}
 	{
+		// the songs go after the last one in use, so none is overwritten
+		const int target = song_append_slot(*module_);
+		if (target >= MAX_SONGS) {
+			message("There is no free song slot after the last song in use.");
+			break;
+		}
 		XmImportInfo info;
-		if (!import_xm(data, *module_, editor_->song_cur, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info) ||
+		if (!import_xm(data, *module_, target, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info) ||
 		    !error.empty()) {
 			message(error);
 		} else {
-			std::string text;
+			stop();
+			editor_->change_song(target);
+			editor_->reset_view();
+			std::string text = info.songs == 1 ? "Imported song " + std::to_string(target + 1) + "."
+			                                   : "Imported songs " + std::to_string(target + 1) + " to " +
+			                                         std::to_string(target + info.songs) + ".";
 			if (info.instruments_filled > 0) {
 				samples_changed();
 				const int n = info.instruments_filled;
-				text = "Imported " + std::to_string(n) + " instrument" + (n == 1 ? "" : "s") +
-				       " from the XM, into the slots of the same numbers.";
+				text += "\nImported " + std::to_string(n) + " instrument" + (n == 1 ? "" : "s") + " from the XM, into slot" +
+				       (info.first_slot == info.last_slot ? " " + std::to_string(info.first_slot + 1)
+				                                          : "s " + std::to_string(info.first_slot + 1) + " to " +
+				                                                std::to_string(info.last_slot + 1)) +
+				       ".";
 			}
 			if (!info.not_converted.empty()) {  // one per line: "arpeggio (12), tremolo (3)"
 				if (!text.empty()) text += "\n\n";
@@ -428,7 +442,7 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 					a = b + 2;
 				}
 			}
-			if (!text.empty()) message(text);
+			message(text);
 		}
 		editor_->reset_undo();
 		compiler_.compile_all_songs(*module_);
@@ -542,8 +556,8 @@ void App::draw_menu()
 			ImGui::Separator();
 			ImGui::MenuItem("Include samples", nullptr, &xm_samples_);
 			if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-				ImGui::SetTooltip("Import each XM instrument's sample into the instrument slot of the same number,\n"
-				                  "retuned to play in tune. Untick for notes only (two octaves up, for samples\n"
+				ImGui::SetTooltip("Import the XM's instruments, retuned to play in tune, into the free slots after\n"
+				                  "the last one in use. Untick for notes only (two octaves up, for samples\n"
 				                  "prepared the SNES GSS way).");
 			ImGui::EndMenu();
 		}
