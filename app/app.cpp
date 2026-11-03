@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 
@@ -36,6 +37,22 @@ void SDLCALL audio_callback(void* userdata, SDL_AudioStream* stream, int additio
 		SDL_PutAudioStreamData(stream, buf, n * 4);
 		frames -= n;
 	}
+}
+
+// "song 3", "songs 3, 5 to 7": 0-based slots, shown 1-based
+std::string slot_list(const char* what, std::vector<int> slots)
+{
+	std::sort(slots.begin(), slots.end());
+	std::string list;
+	for (size_t i = 0; i < slots.size();) {
+		size_t j = i;
+		while (j + 1 < slots.size() && slots[j + 1] == slots[j] + 1) ++j;
+		if (!list.empty()) list += ", ";
+		list += std::to_string(slots[i] + 1);
+		if (j > i) list += (j == i + 1 ? ", " : " to ") + std::to_string(slots[j] + 1);
+		i = j + 1;
+	}
+	return std::string(what) + (slots.size() == 1 ? " " : "s ") + list;
 }
 
 }  // namespace
@@ -405,26 +422,29 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			break;
 		}
 	{
-		const int target = import_song_slot();
-		if (target < 0) break;
+		// songs and instruments with the same names are replaced, the others added
 		XmImportInfo info;
-		if (!import_xm(data, *module_, target, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info) ||
+		if (!import_xm(data, *module_, song_append_slot(*module_), kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_,
+		               &error, &info) ||
 		    !error.empty()) {
 			message(error);
 		} else {
-			show_imported_song(target);
-			std::string text = info.songs == 1 ? "Imported song " + std::to_string(target + 1) + "."
-			                                   : "Imported songs " + std::to_string(target + 1) + " to " +
-			                                         std::to_string(target + info.songs) + ".";
-			if (info.instruments_filled > 0) {
-				samples_changed();
-				const int n = info.instruments_filled;
-				text += "\nImported " + std::to_string(n) + " instrument" + (n == 1 ? "" : "s") + " from the XM, into slot" +
-				       (info.first_slot == info.last_slot ? " " + std::to_string(info.first_slot + 1)
-				                                          : "s " + std::to_string(info.first_slot + 1) + " to " +
-				                                                std::to_string(info.last_slot + 1)) +
-				       ".";
-			}
+			if (!info.songs.empty()) show_imported_song(info.songs.front());
+			std::vector<int> songs_added;
+			for (int i : info.songs)
+				if (std::find(info.songs_replaced.begin(), info.songs_replaced.end(), i) == info.songs_replaced.end())
+					songs_added.push_back(i);
+			std::string text;
+			auto line = [&](const char* verb, const char* what, const std::vector<int>& slots, const char* why) {
+				if (slots.empty()) return;
+				if (!text.empty()) text += "\n";
+				text += std::string(verb) + " " + slot_list(what, slots) + why + ".";
+			};
+			line("Imported", "song", songs_added, "");
+			line("Replaced", "song", info.songs_replaced, ", with the same name");
+			line("Imported", "instrument", info.instruments, "");
+			line("Replaced", "instrument", info.instruments_replaced, ", with the same name");
+			if (!info.instruments.empty() || !info.instruments_replaced.empty()) samples_changed();
 			if (!info.not_converted.empty()) {  // one per line: "arpeggio (12), tremolo (3)"
 				if (!text.empty()) text += "\n\n";
 				text += "Not converted, the SNES driver has no equivalent:";

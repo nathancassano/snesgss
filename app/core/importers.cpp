@@ -14,6 +14,7 @@
 #include "importers.h"
 
 #include "brr.h"
+#include "song.h"
 
 #include <algorithm>
 #include <array>
@@ -975,7 +976,7 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 	const long long size = in.size;
 	const bool song = !as_songs;
 
-	if (!valid_song(song_cur)) return fail(message, "Invalid song number");
+	if (song_cur < 0 || song_cur > MAX_SONGS) return fail(message, "Invalid song number");
 
 	if (!in.match(0, "Extended Module: ")) return fail(message, "Not a module");
 	if (!in.has(0, 80)) return fail(message, "Module is truncated");
@@ -990,19 +991,41 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 
 	if (!order_len) return fail(message, "Module should have at least one order position");
 
-	// The songs are built here and stored into song_cur onwards only when
-	// the whole file has been read, so a malformed file changes nothing.
+	// The songs are built here and stored only when the whole file has been
+	// read, so a malformed file changes nothing.
 	std::vector<Song> out;
 	Song* s = nullptr;
 	int dst_row = 0, speed_prev = -1;
 	long long pnam_off = -1;
 
+	// Where each song goes: over a song in use with the same name, so a
+	// second import of an XM replaces the first, else song_cur onwards.
+	std::vector<int> slots, songs_replaced;
+	std::vector<bool> song_taken(MAX_SONGS, false);
+	int next_song = song_cur;
+	auto place = [&](const std::string& name) -> int {
+		if (!name.empty() && name != "untitled")
+			for (int i = 0; i < MAX_SONGS; ++i)
+				if (!song_taken[i] && song_used(m.songs[i]) && m.songs[i].name == name) {
+					song_taken[i] = true;
+					songs_replaced.push_back(i);
+					return i;
+				}
+		while (next_song < MAX_SONGS && song_taken[next_song]) ++next_song;
+		if (next_song >= MAX_SONGS) return -1;
+		song_taken[next_song] = true;
+		return next_song++;
+	};
+
 	if (song) {
+		// xm[37]=0 then sprintf("%s",&xm[17]): at most the 20 name bytes.
+		const std::string name = trim(c_string(in, 17, 20));
+		const int slot = place(name);
+		if (slot < 0) return fail(message, "There is no free song slot after the last song in use.");
+		slots.push_back(slot);
 		out.emplace_back();
 		s = &out.back();
-
-		// xm[37]=0 then sprintf("%s",&xm[17]): at most the 20 name bytes.
-		s->name = trim(c_string(in, 17, 20));
+		s->name = name;
 
 		dst_row = 0;
 		speed_prev = -1;
@@ -1031,18 +1054,23 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 	int ord = 0, start_row = 0;
 	while (ord < order_len) {
 		if (!song) {
-			out.emplace_back();
-			s = &out.back();
-
-			dst_row = 0;
-			speed_prev = -1;
-
+			std::string name = Song().name;
 			if (pnam_off >= 0) {
 				// LEGACY BUG: pattern names are indexed by order position, not
 				// by the pattern number at that position, and a 32-character
 				// name with no terminator runs into the next one.
-				s->name = trim(c_string(in, pnam_off + (long long)ord * 32, std::numeric_limits<long long>::max()));
+				name = trim(c_string(in, pnam_off + (long long)ord * 32, std::numeric_limits<long long>::max()));
 			}
+			// The original stopped at the end of the song list (one past it).
+			const int slot = place(name);
+			if (slot < 0) break;
+			slots.push_back(slot);
+			out.emplace_back();
+			s = &out.back();
+			s->name = name;
+
+			dst_row = 0;
+			speed_prev = -1;
 
 			s->effect = true;
 			for (XmChannel& c : chs) c.sent = {};  // each sound effect starts the driver's channels afresh
@@ -1164,10 +1192,6 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 			// The original wrote this marker even when dst_row==MAX_ROWS,
 			// one row past the end.
 			if (dst_row < MAX_ROWS) s->row_mut(dst_row).marker = true;
-
-			// The original stopped at dst_song>MAX_SONGS, so it cleared and
-			// filled one song past the end of the song list first.
-			if (song_cur + (int)out.size() >= MAX_SONGS) break;
 			++ord;
 		}
 	}
@@ -1180,17 +1204,29 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 
 	// the samples, after all the patterns
 	std::vector<XmSample> imported;
+	std::vector<int> ins_added, ins_replaced;
 	if (samples) {
 		const long long pp = xm_instruments_offset(in, header_size);
 		if (pp < 0) return fail(message, truncated);
 		if (!read_xm_samples(in, pp, imported, message)) return false;
 
-		// The XM's instruments go after the last slot in use (one with a
-		// sample, or one a song that stays plays), so the songs already in
-		// the module keep theirs. In XM order, they take a slot each if they
+		// An XM instrument with the name of one in the module (with a
+		// sample) replaces it. The others go after the last slot in use (one
+		// with a sample, or one a song that stays plays), so the songs
+		// already in the module keep theirs: in XM order, a slot each if they
 		// have a sample or the imported notes play them.
+		std::vector<int> same_name(256, -1);
+		std::vector<bool> ins_taken(MAX_INSTRUMENTS, false);
+		for (const XmSample& x : imported)
+			for (int i = 0; i < MAX_INSTRUMENTS; ++i)
+				if (!ins_taken[i] && m.instruments[i].has_source() && m.instruments[i].name == x.ins.name) {
+					same_name[(size_t)x.slot] = i;
+					ins_taken[i] = true;
+					break;
+				}
+
 		std::vector<bool> replaced(MAX_SONGS, false);
-		for (size_t i = 0; i < out.size(); ++i) replaced[(size_t)song_cur + i] = true;
+		for (int slot : slots) replaced[(size_t)slot] = true;
 		int base = 0;
 		for (int i = 0; i < MAX_INSTRUMENTS; ++i)
 			if (m.instruments[i].has_source()) base = i + 1;
@@ -1212,7 +1248,7 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 		std::vector<int> slot_of(256, -1);
 		int next = base;
 		for (size_t k = 0; k < needed.size(); ++k)
-			if (needed[k]) slot_of[k] = next++;
+			if (needed[k]) slot_of[k] = same_name[k] >= 0 ? same_name[k] : next++;
 		if (next > MAX_INSTRUMENTS) {
 			const int free = MAX_INSTRUMENTS - base;
 			const std::string error = "Not enough free instrument slots: the XM needs " + std::to_string(next - base) +
@@ -1226,19 +1262,37 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 				for (int r = 0; r < MAX_ROWS; ++r)
 					for (NoteField& n : t.row_mut(r).chn)
 						if (n.instrument) n.instrument = (uint8_t)(slot_of[(size_t)n.instrument - 1] + 1);
-		for (XmSample& x : imported) x.slot = slot_of[(size_t)x.slot];
-		if (info && next > base) {
-			info->first_slot = base;
-			info->last_slot = next - 1;
+		for (XmSample& x : imported) {
+			(same_name[(size_t)x.slot] >= 0 ? ins_replaced : ins_added).push_back(slot_of[(size_t)x.slot]);
+			x.slot = slot_of[(size_t)x.slot];
 		}
 	}
 
 	// Each song was built from a cleared one (SongClear() in the original).
-	for (size_t i = 0; i < out.size(); ++i) m.songs[song_cur + (int)i] = std::move(out[i]);
-	for (XmSample& x : imported) m.instruments[x.slot] = std::move(x.ins);
+	for (size_t i = 0; i < out.size(); ++i) m.songs[slots[i]] = std::move(out[i]);
+	for (XmSample& x : imported) {
+		// A replaced instrument gets the XM's sample, loop and volume, and
+		// keeps the settings the XM has no say in.
+		Instrument& dst = m.instruments[x.slot];
+		if (dst.has_source() && dst.name == x.ins.name) {
+			x.ins.env_ar = dst.env_ar;
+			x.ins.env_dr = dst.env_dr;
+			x.ins.env_sl = dst.env_sl;
+			x.ins.env_sr = dst.env_sr;
+			x.ins.eq_low = dst.eq_low;
+			x.ins.eq_mid = dst.eq_mid;
+			x.ins.eq_high = dst.eq_high;
+			x.ins.resample_type = dst.resample_type;
+			x.ins.downsample_factor = dst.downsample_factor;
+			x.ins.ramp_enable = dst.ramp_enable;
+		}
+		dst = std::move(x.ins);
+	}
 	if (info) {
-		info->songs = (int)out.size();
-		info->instruments_filled = (int)imported.size();
+		info->songs = slots;
+		info->songs_replaced = songs_replaced;
+		info->instruments = ins_added;
+		info->instruments_replaced = ins_replaced;
 		std::vector<std::pair<int, std::string>> list;
 		for (const auto& [what, n] : skipped) list.push_back({-n, what});
 		if (channels > CHANNELS) list.push_back({0, "channels 9 to " + std::to_string(channels)});

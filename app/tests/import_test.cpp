@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "importers.h"
+#include "song.h"
 
 using namespace gss;
 
@@ -760,9 +761,9 @@ static void test_xm_samples()
 	XmImportInfo info;
 	CHECK(import_xm(make_xm_with_samples(), m, 0, false, true, &msg, &info));
 	CHECK_STR(msg, "");
-	CHECK_EQ(info.instruments_filled, 2);
-	CHECK_EQ(info.first_slot, 3);
-	CHECK_EQ(info.last_slot, 5);
+	CHECK(info.instruments == std::vector<int>({3, 4}));  // slot 6 (5 here) is only played, empty
+	CHECK(info.instruments_replaced.empty());
+	CHECK(info.songs == std::vector<int>({0}));
 	CHECK_STR(m.instruments[0].name, "Existing");  // the module's own, untouched
 	CHECK_STR(m.instruments[1].name, "keep");
 	CHECK(!m.instruments[2].has_source());
@@ -838,6 +839,65 @@ static void test_xm_samples()
 		CHECK_STR(t.songs[0].name, "keep");
 		CHECK_STR(t.instruments[0].name, "keep");
 	}
+}
+
+static void test_xm_reimport()
+{
+	// first import: song 1, instruments 1 (Sine) and 2 (Bass), 3 left empty for XM instrument 5
+	Module m;
+	XmImportInfo a, b;
+	CHECK(import_xm(make_xm_with_samples(), m, song_append_slot(m), false, true, nullptr, &a));
+	CHECK(a.songs == std::vector<int>({0}));
+	CHECK(a.songs_replaced.empty());
+	CHECK(a.instruments == std::vector<int>({0, 1}));
+
+	// changes in SNES GSS, and another song
+	m.instruments[0].env_sr = 5;
+	m.instruments[0].eq_low = 10;
+	m.instruments[0].source_volume = 77;
+	m.songs[1].name = "other";
+	m.songs[1].row_mut(0).chn[0].note = 50;
+
+	// again: the same song and instruments, by name, are replaced
+	CHECK(import_xm(make_xm_with_samples(), m, song_append_slot(m), false, true, nullptr, &b));
+	CHECK(b.songs == std::vector<int>({0}));
+	CHECK(b.songs_replaced == std::vector<int>({0}));
+	CHECK(b.instruments.empty());
+	CHECK(b.instruments_replaced == std::vector<int>({0, 1}));
+	CHECK_STR(m.songs[0].name, "My Song");
+	CHECK_STR(m.songs[1].name, "other");
+	CHECK_EQ(song_append_slot(m), 2);  // no song added
+	CHECK(!m.instruments[3].has_source());  // nor an instrument
+	CHECK_EQ(m.songs[0].row(0).chn[0].instrument, 1);
+	CHECK_EQ(m.songs[0].row(1).chn[1].instrument, 3);  // the same empty slot as before
+	CHECK_EQ(m.instruments[0].env_sr, 5);  // SNES GSS settings kept
+	CHECK_EQ(m.instruments[0].eq_low, 10);
+	CHECK_EQ(m.instruments[0].source_volume, 128);  // the XM's volume
+	CHECK_EQ(m.instruments[0].source_length, 48);
+
+	// sound effects: each pattern's song matched by name, the rest added
+	Module fx;
+	fx.songs[5].name = "Snare";
+	XmImportInfo c;
+	CHECK(import_xm(make_xm(true), fx, song_append_slot(fx), true, false, nullptr, &c));
+	CHECK(c.songs == std::vector<int>({6, 5, 7}));  // Kick, Snare, unnamed
+	CHECK(c.songs_replaced == std::vector<int>({5}));
+	CHECK_STR(fx.songs[6].name, "Kick");
+	CHECK(fx.songs[5].effect);
+
+	// every song slot in use: a song with the same name can still be replaced
+	Module full;
+	for (int i = 0; i < MAX_SONGS; ++i) full.songs[i].name = "song " + std::to_string(i + 1);
+	full.songs[40].name = "My Song";
+	CHECK_EQ(song_append_slot(full), MAX_SONGS);
+	XmImportInfo d;
+	CHECK(import_xm(make_xm(false), full, song_append_slot(full), false, false, nullptr, &d));
+	CHECK(d.songs == std::vector<int>({40}));
+	full.songs[40].name = "renamed";
+	std::string msg;
+	CHECK(!import_xm(make_xm(false), full, song_append_slot(full), false, false, &msg));
+	CHECK_STR(msg, "There is no free song slot after the last song in use.");
+	CHECK_STR(full.songs[40].name, "renamed");
 }
 
 static void test_xm_errors()
@@ -1277,6 +1337,7 @@ int main()
 	test_xm_fx_other();
 	test_xm_fx_flow();
 	test_xm_envelopes();
+	test_xm_reimport();
 	test_xm_samples();
 	test_xm_errors();
 	test_midi_format0();
