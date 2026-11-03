@@ -15,6 +15,7 @@
 
 #include "brr.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -518,7 +519,9 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 	const int order_len = rd_word_lh(&xm[60 + 4]);
 	const int order_loop = rd_word_lh(&xm[60 + 6]);
 	const int channels = rd_word_lh(&xm[60 + 8]);
-	int speed = rd_word_lh(&xm[60 + 16]);
+	int speed = rd_word_lh(&xm[60 + 16]);  // ticks per row
+	int bpm = rd_word_lh(&xm[60 + 18]);    // ticks are 2.5/bpm seconds
+	if (bpm < 32) bpm = 125;               // FT2's range is 32..255
 
 	if (!order_len) return fail(message, "Module should have at least one order position");
 
@@ -614,17 +617,20 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 					param = xm[pp++];
 				}
 
-				if (fx == 0x0f && param < 0x20) speed = param;
+				// Fxx sets the ticks per row below 0x20 and the BPM from there
+				// up; F00, which stops the song, is ignored.
+				if (fx == 0x0f && param > 0) {
+					if (param < 0x20) speed = param;
+					else bpm = param;
+				}
 
-				if (speed != speed_prev) {
-					speed_prev = speed;
-
-					int speed_int = (int)(float(speed) * 1.6f);
-
-					if (speed_int < 1) speed_int = 1;
-					if (speed_int > 99) speed_int = 99;
-
-					s->row_mut(dst_row).speed = speed_int;
+				// A row lasts speed*2.5/bpm seconds in FT2 and speed/160 s in
+				// the driver. (The original ignored the BPM and used speed*1.6,
+				// playing songs at 125 BPM twice as fast.)
+				const int row_speed = std::clamp((int)std::lround(speed * 2.5 * UPDATE_RATE_HZ / bpm), 1, 99);
+				if (row_speed != speed_prev) {
+					speed_prev = row_speed;
+					s->row_mut(dst_row).speed = row_speed;
 				}
 
 				if (chn < 8) {

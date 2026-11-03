@@ -379,7 +379,7 @@ static void test_xm_song()
 	CHECK(!s.row(4).marker);
 	CHECK(s.row(5).marker);
 
-	CHECK_EQ(s.row(0).speed, 4);  // 9 from tempo 6, then F03 -> (int)(3*1.6f)
+	CHECK_EQ(s.row(0).speed, 10);  // 19 from tempo 6, then F03: 3 ticks of 20 ms = 9.6/160 s
 	CHECK_EQ(s.row(0).chn[0].note, 74);
 	CHECK_EQ(s.row(0).chn[0].instrument, 1);
 	CHECK_EQ(s.row(0).chn[0].volume, 99);  // (int)(64*1.547f) = 99
@@ -393,6 +393,39 @@ static void test_xm_song()
 	CHECK_EQ(s.row(3).chn[0].note, 74);
 	CHECK_EQ(s.row(3).speed, 0);  // speed unchanged since row 0
 	CHECK_EQ(s.row(4).chn[1].instrument, 5);
+}
+
+// make_xm() with the header's speed and BPM and the F03 on row 0 replaced.
+static std::string xm_tempo(int speed, int bpm, int fxx)
+{
+	std::string x = make_xm(false);
+	x[76] = (char)speed;
+	x[78] = (char)bpm;
+	const size_t f = x.find(std::string("\x99\x61\x0f\x03", 4));
+	x[f + 3] = (char)fxx;
+	return x;
+}
+
+static void test_xm_tempo()
+{
+	auto first_speed = [](const std::string& x) {
+		Module m;
+		CHECK(import_xm(x, m, 0, false, false));
+		return (int)m.songs[0].row(0).speed;
+	};
+	CHECK_EQ(first_speed(xm_tempo(6, 125, 0)), 19);    // F00 ignored; 6 x 20 ms = 19.2/160 s
+	CHECK_EQ(first_speed(xm_tempo(8, 137, 0)), 23);    // 23.36
+	CHECK_EQ(first_speed(xm_tempo(8, 0, 0)), 26);      // no BPM: 125
+	CHECK_EQ(first_speed(xm_tempo(8, 125, 0x96)), 21);  // F96: 150 BPM, 21.33
+	CHECK_EQ(first_speed(xm_tempo(31, 32, 0)), 99);    // clamped
+	CHECK_EQ(first_speed(xm_tempo(1, 255, 0)), 2);     // 1.57
+
+	// a BPM change carries into the following orders, with no new speed set
+	Module m;
+	CHECK(import_xm(xm_tempo(6, 125, 0x50), m, 0, false, false));
+	CHECK_EQ(m.songs[0].row(0).speed, 30);  // F50: 80 BPM, 6 x 31.25 ms = 30/160 s
+	CHECK_EQ(m.songs[0].row(2).speed, 0);
+	CHECK_EQ(m.songs[0].row(3).speed, 0);
 }
 
 static void test_xm_effects()
@@ -411,7 +444,7 @@ static void test_xm_effects()
 	CHECK_EQ(a.loop_start, 0);
 	CHECK(a.row(0).marker);
 	CHECK(a.row(2).marker);
-	CHECK_EQ(a.row(0).speed, 4);
+	CHECK_EQ(a.row(0).speed, 10);
 	CHECK_EQ(a.row(0).chn[0].note, 74);
 	CHECK_EQ(a.row(1).chn[1].instrument, 5);
 
@@ -420,7 +453,7 @@ static void test_xm_effects()
 	CHECK(b.effect);
 	CHECK(b.row(0).marker);
 	CHECK(b.row(1).marker);
-	CHECK_EQ(b.row(0).speed, 4);  // speed 3 carried over, speed_prev reset per song
+	CHECK_EQ(b.row(0).speed, 10);  // speed 3 carried over, speed_prev reset per song
 	CHECK_EQ(b.row(0).chn[0].note, 97);
 	CHECK_EQ(b.row(0).chn[1].volume, 24);
 	// The third order would go to song 99, which does not exist.
@@ -982,6 +1015,7 @@ int main()
 	test_wav_round_trip();
 	test_xm_song();
 	test_xm_effects();
+	test_xm_tempo();
 	test_xm_samples();
 	test_xm_errors();
 	test_midi_format0();

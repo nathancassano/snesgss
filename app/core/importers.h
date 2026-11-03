@@ -29,6 +29,8 @@ std::string export_source_wav(const Instrument& ins);
 // retuned so the XM's C-4 plays on the editor's C-4, and the notes keep their
 // written octave. Without, notes go two octaves up, as in the original, for
 // samples prepared the SNES GSS way. *instruments_filled counts the slots set.
+// Row speeds follow the XM's ticks per row and BPM (header and Fxx), rounded
+// to the driver's 1/160 s steps.
 bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples,
                std::string* message = nullptr, int* instruments_filled = nullptr);
 
