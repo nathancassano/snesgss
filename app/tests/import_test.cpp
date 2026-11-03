@@ -786,19 +786,25 @@ static void test_xm_samples()
 	CHECK_EQ(sine.wav_loop_start, 16);
 	CHECK_EQ(sine.source_volume, 128);
 	CHECK_EQ(sine.source_rate, 8344);
-	bool exact = true;  // faded in over 2 ms, 17 frames, then the XM's samples
-	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == (i < 17 ? SINE[i] * 256 * i / 17 : SINE[i] * 256);
+	bool exact = true;  // faded in over 2 ms, but only up to the loop: 16 frames; then the XM's samples
+	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == (i < 16 ? SINE[i] * 256 * i / 16 : SINE[i] * 256);
 	CHECK(exact);
 	CHECK_EQ(sine.source[0], 0);
 
-	// 3: the keymap's sample; ping-pong unrolled (60 + 38 = 98 frames), then an
-	// octave down to the driver's C-4: 98 x 8343.75/16726 rounds to 49
+	// 3: the keymap's sample; ping-pong unrolled (20 + 78 frames of loop), then
+	// an octave down to the driver's C-4. The loop comes out 39 frames: 32 or
+	// 48 would detune it, so it stays exact and the encoder repeats it (Unroll).
+	// It starts a kernel's reach (12 zero crossings at half rate: 24 frames)
+	// past the original's start, (20 + 24) / 2 = 22, where the output repeats.
 	const Instrument& bass = m.instruments[4];
 	CHECK_STR(bass.name, "Bass");
-	CHECK_EQ(bass.source_length, 49);
+	CHECK_EQ(bass.source_length, 61);
 	CHECK(bass.loop_enable);
-	CHECK_EQ(bass.loop_start, 10);
-	CHECK_EQ(bass.loop_end, 48);
+	CHECK(bass.loop_unroll);
+	CHECK_EQ(bass.loop_start, 22);
+	CHECK_EQ(bass.loop_end, 60);
+	CHECK_EQ(bass.source[21], bass.source[60]);  // seamless: the frame before the loop is its last
+	CHECK(!sine.loop_unroll);  // 32 frames: whole blocks already
 	CHECK_EQ(bass.source_volume, 64);
 
 	// with samples, notes keep their written octave: XM C-4 is editor C-4

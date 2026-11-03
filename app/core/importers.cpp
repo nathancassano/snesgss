@@ -369,11 +369,44 @@ std::string export_source_wav(const Instrument& ins)
 // relative note and finetune.
 constexpr double DRIVER_C4_HZ = 32000.0 * 0x042c / 4096.0;  // 8343.75
 constexpr double XM_C4_HZ = 8363.0;
+constexpr double XM_RESAMPLE_ZEROS = 12;  // the sinc's zero crossings each side
+constexpr double XM_PI = 3.14159265358979323846;
 
 struct XmSample {
 	int slot;  // instrument slot, 0-based
 	Instrument ins;
 };
+
+// Resamples by r (output frames per input frame) with a windowed sinc:
+// out[j] is the input at j / r. With a loop (loop_len > 0) the input repeats
+// it forever from loop_start, so a loop of loop_len * r frames in the output
+// repeats seamlessly too. Before frame 0 is silence.
+std::vector<int16_t> resample_looped(const std::vector<int16_t>& in, double r, int out_len, long long loop_start,
+                                     long long loop_len)
+{
+	const double fc = std::min(1.0, r);  // the cutoff, below the output's Nyquist when shrinking
+	const double reach = XM_RESAMPLE_ZEROS / fc;  // the kernel's half width, in input frames
+	const long long n = (long long)in.size();
+	auto at = [&](long long i) -> double {
+		if (i < 0) return 0;
+		if (loop_len > 0 && i >= loop_start + loop_len) i = loop_start + (i - loop_start) % loop_len;
+		return i < n ? in[(size_t)i] : 0;
+	};
+	std::vector<int16_t> out((size_t)std::max(out_len, 0));
+	for (int j = 0; j < out_len; ++j) {
+		const double x = j / r;
+		double sum = 0, weights = 0;
+		for (long long i = (long long)std::floor(x - reach) + 1; i <= (long long)std::floor(x + reach); ++i) {
+			const double t = x - i;
+			const double sinc = t == 0 ? 1 : std::sin(XM_PI * fc * t) / (XM_PI * fc * t);
+			const double w = 0.42 + 0.5 * std::cos(XM_PI * t / reach) + 0.08 * std::cos(2 * XM_PI * t / reach);  // Blackman
+			sum += at(i) * sinc * w;
+			weights += sinc * w;
+		}
+		out[(size_t)j] = (int16_t)std::clamp((int)std::lround(weights != 0 ? sum / weights : 0), -32768, 32767);
+	}
+	return out;
+}
 
 // Reads the instruments that follow the patterns. pp is the offset of the
 // first instrument. Returns false (with *message set) on a malformed file.
@@ -461,21 +494,47 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 				// retune: the XM's C-4 rate becomes the driver's C-4 rate
 				const double rate = XM_C4_HZ * std::pow(2.0, (relnote + finetune / 128.0) / 12.0);
 				const double ratio = DRIVER_C4_HZ / rate;
-				if (std::fabs(ratio - 1.0) > 0.001 && pcm.size() > 1) {
-					const int len = (int)std::lround(pcm.size() * ratio);
-					pcm = BrrEncoder::resample(pcm, len > 1 ? len : 1, 'b');
-					if (loop_type) {
-						ls = (int)std::lround(ls * ratio);
-						le = (int)std::lround((le + 1) * ratio) - 1;
-						if (le >= (int)pcm.size()) le = (int)pcm.size() - 1;
-						if (ls > le) ls = le;
+				bool unroll = false;
+				if (loop_type) {
+					// The loop must stay seamless, and should come out a whole
+					// number of BRR blocks: the encoder resamples a loop that
+					// isn't, without regard to its wrap, and a step there
+					// repeats as a buzz. So its length is picked first: the
+					// nearest multiple of 16 if that is within 0.5% (9 cents),
+					// else the exact length, repeated by the encoder (Unroll)
+					// up to a block boundary when that is affordable.
+					const int loop = le - ls + 1;
+					const double ideal = loop * ratio;
+					const int blocks = std::max(16, (int)std::lround(ideal / 16) * 16);
+					int n = blocks;
+					if (std::fabs(blocks / ideal - 1) > 0.005) {
+						const int exact = std::max(1, (int)std::lround(ideal));
+						int copies = 1;
+						while ((exact * copies) % 16) ++copies;
+						if (exact * copies <= 16384) {
+							n = exact;
+							unroll = n % 16 != 0;
+						}
 					}
+					if (n != loop || std::fabs(ratio - 1.0) > 0.001) {
+						// resample by exactly n / loop, the loop repeating, and
+						// start it a kernel's reach in, where the output repeats
+						const double r = (double)n / loop;
+						const int start = (int)std::ceil((ls + XM_RESAMPLE_ZEROS / std::min(1.0, r)) * r);
+						pcm = resample_looped(pcm, r, start + n, ls, loop);
+						ls = start;
+						le = start + n - 1;
+					}
+				} else if (std::fabs(ratio - 1.0) > 0.001 && pcm.size() > 1) {
+					const int len = (int)std::lround(pcm.size() * ratio);
+					pcm = resample_looped(pcm, ratio, len > 1 ? len : 1, 0, 0);
 				}
 
 				// FT2 ramps a note in; the SNES starts it at full level, so a
 				// sample that doesn't start at zero (many rest on a DC offset)
-				// clicks at every note. Fade its first 2 ms in.
-				const int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
+				// clicks at every note. Fade its first 2 ms in, short of a loop.
+				int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
+				if (loop_type) fade = std::min(fade, ls);
 				for (int i = 0; i < fade; ++i) pcm[(size_t)i] = (int16_t)(pcm[(size_t)i] * i / fade);
 
 				const int len = (int)pcm.size();
@@ -485,6 +544,7 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 				ins.length = len;
 				ins.source_rate = (int)std::lround(DRIVER_C4_HZ);
 				ins.loop_enable = loop_type != 0;
+				ins.loop_unroll = unroll;
 				ins.loop_start = loop_type ? ls : 0;
 				ins.loop_end = loop_type ? le : len - 1;
 				ins.wav_loop_start = loop_type ? ls : -1;  // so "Loop from WAV" restores it
