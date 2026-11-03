@@ -79,6 +79,64 @@ int App::pattern_screen_to_row(int srow) const
 	return row / 2;
 }
 
+// A vertical scrollbar for the pattern. The range is the part of the song in
+// use (its last note, its end marker, the cursor) plus a few rows, not all
+// MAX_ROWS rows. Scrolling moves the view only, like the original's drag
+// auto-scroll; the next cursor move brings the view back to the cursor.
+void App::draw_pattern_scrollbar(ImVec2 pos, ImVec2 size)
+{
+	SongEditor& ed = *editor_;
+	const Song& s = ed.song();
+	const float sc = ui_scale_;
+	if (size.y < 20 * sc) return;
+
+	const int lines = pattern_lines_ - 1 > 1 ? pattern_lines_ - 1 : 1;  // rows on screen, without the header
+	const int half = lines / 2;
+	int used = song_find_last_row(s);
+	if (s.length < MAX_ROWS - 1 && s.length > used) used = s.length;
+	if (ed.row_cur > used) used = ed.row_cur;  // not row_view: dragging would then grow its own range
+	int total = used + 1 + 4;  // scrolled to the bottom, the last row sits just above the view's bottom edge
+	if (total < lines) total = lines;
+	if (total > MAX_ROWS) total = MAX_ROWS;
+
+	int top = ed.row_view - half;  // the view is centered on row_view
+	if (top > total - lines) top = total - lines;
+	if (top < 0) top = 0;
+
+	const float pad = 2 * sc;
+	const float track_y = pos.y + pad, track_h = size.y - pad * 2;
+	float thumb_h = track_h * (float)lines / (float)total;
+	if (thumb_h < 24 * sc) thumb_h = 24 * sc;
+	if (thumb_h > track_h) thumb_h = track_h;
+	const float travel = track_h - thumb_h;
+	const int range = total - lines > 0 ? total - lines : 0;
+	const float thumb_y = track_y + (range ? travel * (float)top / (float)range : 0);
+
+	ImGui::SetCursorScreenPos(pos);
+	ImGui::InvisibleButton("pattern_scroll", size);
+	const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+	const float my = ImGui::GetMousePos().y;
+
+	if (ImGui::IsItemActivated()) {  // grab the thumb where clicked, or jump so it centers on the click
+		scroll_grab_ = (my >= thumb_y && my < thumb_y + thumb_h) ? my - thumb_y : thumb_h / 2;
+	}
+	if (active && travel > 0 && range > 0) {
+		float t = (my - scroll_grab_ - track_y) / travel;
+		if (t < 0) t = 0;
+		if (t > 1) t = 1;
+		int row = (int)(t * range + 0.5f) + half;
+		if (row > MAX_ROWS - 1) row = MAX_ROWS - 1;
+		ed.row_view = row;
+	}
+
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	const float x0 = pos.x + 3 * sc, x1 = pos.x + size.x - 3 * sc;
+	dl->AddRectFilled(ImVec2(x0, track_y), ImVec2(x1, track_y + track_h), theme::rgb(0x16, 0x1a, 0x22), 4 * sc);
+	const ImU32 thumb = active ? theme::rgb(0x4a, 0x55, 0x6c) : hovered ? theme::rgb(0x3a, 0x44, 0x58) : theme::CONTROL;
+	dl->AddRectFilled(ImVec2(x0, thumb_y), ImVec2(x1, thumb_y + thumb_h), thumb, 4 * sc);
+	if (hovered || active) ImGui::SetTooltip("Rows %d-%d of %d", top, top + lines - 1, used + 1);
+}
+
 void App::draw_song_view()
 {
 	SongEditor& ed = *editor_;
@@ -267,8 +325,10 @@ void App::draw_song_view()
 	}
 
 	// --- mouse ---
+	const float sb_w = 12 * ui_scale_;  // the scrollbar's strip on the right
+	const float area_w = avail.x - sb_w > 1 ? avail.x - sb_w : 1;
 	ImGui::SetCursorScreenPos(origin);
-	ImGui::InvisibleButton("pattern_area", ImVec2(avail.x > 1 ? avail.x : 1, avail.y > 1 ? avail.y : 1),
+	ImGui::InvisibleButton("pattern_area", ImVec2(area_w, avail.y > 1 ? avail.y : 1),
 	                       ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
 
 	const ImVec2 mouse = ImGui::GetMousePos();
@@ -329,6 +389,8 @@ void App::draw_song_view()
 	}
 
 	if (hovered && ImGui::GetIO().MouseWheel != 0.0f) ed.move_row(-(int)ImGui::GetIO().MouseWheel);
+
+	draw_pattern_scrollbar(ImVec2(origin.x + avail.x - sb_w, origin.y + char_h_), ImVec2(sb_w, avail.y - char_h_));
 
 	ImGui::EndChild();
 	ImGui::PopFont();

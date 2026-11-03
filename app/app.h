@@ -16,6 +16,7 @@
 #include "spc_player.h"
 
 struct ImFont;
+struct ImVec2;
 
 namespace gss {
 
@@ -68,6 +69,7 @@ private:
 	void draw_output_monitor(float width, float height);  // the toolbar's output levels
 	void update_output_monitor();
 	void draw_song_view();       // song_view.cpp
+	void draw_pattern_scrollbar(ImVec2 pos, ImVec2 size);
 	void draw_instruments();     // instrument_view.cpp
 	void draw_info();            // info_view.cpp
 	void draw_dialogs();         // dialogs.cpp
@@ -143,6 +145,7 @@ private:
 	bool dragging_ = false;
 	Uint64 scroll_delay_until_ = 0;
 	bool double_click_pending_ = false;
+	float scroll_grab_ = 0;  // where the scrollbar thumb was grabbed
 
 	// instrument view state
 	float ins_cards_h_ = 220;  // height of the settings cards last frame, to size the preview
