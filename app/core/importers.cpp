@@ -1765,6 +1765,26 @@ bool import_famitracker_text(const std::string& data, int subsong, Module& m, in
 	return ok(error);
 }
 
+std::vector<std::string> famitracker_track_names(const std::string& data)
+{
+	// TRACK <rows> <speed> <tempo> "<name>". Counted as the import counts
+	// sub songs: every "TRACK" in the text.
+	std::vector<std::string> names;
+	size_t pos = 0;
+	while ((pos = data.find("TRACK", pos)) != std::string::npos) {
+		const size_t eol = std::min(data.find('\n', pos), data.size());
+		std::string name;
+		const size_t a = data.find('"', pos);
+		if (a < eol) {
+			const size_t b = data.find('"', a + 1);
+			if (b < eol) name = data.substr(a + 1, b - a - 1);
+		}
+		names.push_back(name);
+		pos += 5;
+	}
+	return names;
+}
+
 // ---------------------------------------------------------------------------
 // MImportSPCBankClick
 

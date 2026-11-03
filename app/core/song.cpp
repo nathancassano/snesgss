@@ -112,6 +112,14 @@ int song_append_slot(const Module& m)
 	return 0;
 }
 
+int song_named(const Module& m, const std::string& name)
+{
+	if (name.empty() || name == Song().name) return -1;
+	for (int i = 0; i < MAX_SONGS; ++i)
+		if (song_used(m.songs[i]) && m.songs[i].name == name) return i;
+	return -1;
+}
+
 int song_duration_seconds(const Song& s)
 {
 	const int length = song_find_last_row(s);

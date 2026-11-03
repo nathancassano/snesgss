@@ -1179,6 +1179,17 @@ static void test_ftm()
 	CHECK_STR(m3.songs[1].name, "n");
 }
 
+static void test_ftm_track_names()
+{
+	const std::vector<std::string> names = famitracker_track_names(FTM);
+	CHECK_EQ(names.size(), 2);
+	CHECK_STR(names[0], "First");
+	CHECK_STR(names[1], "Second");
+	CHECK_EQ(famitracker_track_names("TRACK  64   6 150\n").size(), 1);  // no name
+	CHECK_STR(famitracker_track_names("TRACK  64   6 150\n")[0], "");
+	CHECK(famitracker_track_names("# FamiTracker text export\n").empty());
+}
+
 static void test_ftm_errors()
 {
 	std::string err;
@@ -1344,6 +1355,7 @@ int main()
 	test_midi_format1();
 	test_midi_errors();
 	test_ftm();
+	test_ftm_track_names();
 	test_ftm_errors();
 	test_spc_bank();
 	test_spc_bank_errors();

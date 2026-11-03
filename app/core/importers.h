@@ -60,6 +60,9 @@ bool import_midi(const std::string& data, Module& m, int song_cur, std::string* 
 // into song_cur (MImportFamiTrackerClick); the app passes song_append_slot().
 // The song's name and effect flag are kept; on failure the song is unchanged.
 bool import_famitracker_text(const std::string& data, int subsong, Module& m, int song_cur, std::string* error = nullptr);
+// The names of a FamiTracker text export's tracks (sub songs), in order;
+// "" for one without a name.
+std::vector<std::string> famitracker_track_names(const std::string& data);
 
 // File > Import SPC bank (.bnk) into the instrument slots (MImportSPCBankClick).
 // Needs all 64 records; on failure no instrument is changed.

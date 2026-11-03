@@ -185,6 +185,15 @@ static void test_song_append_slot()
 	CHECK(song_append_slot(*m) == 5);
 	m->songs[MAX_SONGS - 1].row_mut(0).chn[0].note = 50;
 	CHECK(song_append_slot(*m) == MAX_SONGS);  // none free
+
+	// song_named: the song in use with a name, for an import to replace
+	m->songs[4].name = "named";
+	CHECK(song_named(*m, "named") == 4);
+	CHECK(song_named(*m, "other") == -1);
+	CHECK(song_named(*m, "untitled") == -1);  // never matched
+	CHECK(song_named(*m, "") == -1);
+	m->songs[7].name = "unused";  // a name alone makes it in use
+	CHECK(song_named(*m, "unused") == 7);
 }
 
 static void test_song_play_row()

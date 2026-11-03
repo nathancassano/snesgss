@@ -16,6 +16,9 @@ bool song_used(const Song& s);
 // The slot after the last song in use, where an import adds its songs;
 // MAX_SONGS if there is none.
 int song_append_slot(const Module& m);
+// The song in use with this name, which an import of the same thing
+// replaces; -1 if there is none, or the name is blank or "untitled".
+int song_named(const Module& m, const std::string& name);
 bool channel_is_empty(const Song& s, int chn);  // no notes in 0..length-1
 int song_find_last_row(const Song& s);  // markers ignored, 0 if empty
 void song_clean_up(Song& s);  // drop repeated instrument/volume values

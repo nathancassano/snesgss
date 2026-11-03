@@ -95,10 +95,14 @@ private:
 	void open_replace_dialog();
 	void open_section_list();
 	void open_section_name();
-	void open_subsong_dialog(std::string ftm_data);
-	// Song imports go after the last song in use, so none is overwritten:
-	// the slot, or -1 (after a message) if there is none.
-	int import_song_slot();
+	void open_subsong_dialog(std::string ftm_data, std::string file_stem);
+	// Where a MIDI or FamiTracker import goes: over the song in use with its
+	// name (*replacing set), so importing it again replaces it, else after
+	// the last song in use. -1 (after a message) if there is no slot.
+	int import_song_slot(const std::string& name, bool* replacing);
+	// After the import: names the song if the import left anything in it,
+	// reports it, and selects it.
+	void finish_song_import(int slot, const std::string& name, bool replacing);
 	void show_imported_song(int slot);  // selects it, if the import left anything there
 
 	// --- instrument operations (instrument_view.cpp) ---

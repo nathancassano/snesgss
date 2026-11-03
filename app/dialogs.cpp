@@ -197,14 +197,14 @@ void App::open_section_name()
 	push_modal(std::move(m));
 }
 
-void App::open_subsong_dialog(std::string ftm_data)
+void App::open_subsong_dialog(std::string ftm_data, std::string file_stem)
 {
 	static int subsong = 1;
 
 	auto data = std::make_shared<std::string>(std::move(ftm_data));
 	auto m = std::make_unique<Modal>();
 	m->title = "FamiTracker text import";
-	m->body = [this, data] {
+	m->body = [this, data, file_stem] {
 		ImGui::SetNextItemWidth(120);
 		ImGui::InputInt("Sub song number", &subsong);
 		if (subsong < 1) subsong = 1;
@@ -213,15 +213,20 @@ void App::open_subsong_dialog(std::string ftm_data)
 		bool ok = false;
 		const bool open = ok_cancel("Import", ok);
 		if (ok) {
-			const int target = import_song_slot();
+			// named after the file, and with several sub songs the track's
+			// name (or number), which a second import of it replaces
+			const std::vector<std::string> tracks = famitracker_track_names(*data);
+			std::string name = file_stem;
+			if (tracks.size() > 1) {
+				const std::string track = subsong <= (int)tracks.size() ? tracks[(size_t)subsong - 1] : "";
+				name += " - " + (track.empty() ? std::to_string(subsong) : track);
+			}
+			bool replacing = false;
+			const int target = import_song_slot(name, &replacing);
 			if (target >= 0) {
 				std::string error;
-				if (import_famitracker_text(*data, subsong, *module_, target, &error)) {
-					show_imported_song(target);
-					message("Imported song " + std::to_string(target + 1) + ".");
-				} else {
-					message(error);
-				}
+				if (import_famitracker_text(*data, subsong, *module_, target, &error)) finish_song_import(target, name, replacing);
+				else message(error);
 				editor_->reset_undo();
 				compiler_.compile_all_songs(*module_);
 			}

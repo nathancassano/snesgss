@@ -469,12 +469,19 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			break;
 		}
 	{
-		const int target = import_song_slot();
+		// named after the file, which a second import of it replaces
+		const std::string name = std::filesystem::u8path(path).stem().u8string();
+		bool replacing = false;
+		const int target = import_song_slot(name, &replacing);
 		if (target < 0) break;
 		// on an error it keeps what was imported so far, shown all the same
-		if (!import_midi(data, *module_, target, &error)) message(error);
-		else message("Imported song " + std::to_string(target + 1) + ".");
-		show_imported_song(target);
+		if (!import_midi(data, *module_, target, &error)) {
+			if (!song_is_empty(module_->songs[target])) module_->songs[target].name = name;
+			show_imported_song(target);
+			message(error);
+		} else {
+			finish_song_import(target, name, replacing);
+		}
 		editor_->reset_undo();
 		compiler_.compile_all_songs(*module_);
 		break;
@@ -485,7 +492,7 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			message("Can't open " + path);
 			break;
 		}
-		open_subsong_dialog(std::move(data));
+		open_subsong_dialog(std::move(data), std::filesystem::u8path(path).stem().u8string());
 		break;
 
 	case FileDialog::IMPORT_BANK:
@@ -502,12 +509,23 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 	update_title();
 }
 
-int App::import_song_slot()
+int App::import_song_slot(const std::string& name, bool* replacing)
 {
+	const int same = song_named(*module_, name);
+	*replacing = same >= 0;
+	if (same >= 0) return same;
 	const int slot = song_append_slot(*module_);
 	if (slot < MAX_SONGS) return slot;
 	message("There is no free song slot after the last song in use.");
 	return -1;
+}
+
+void App::finish_song_import(int slot, const std::string& name, bool replacing)
+{
+	if (!song_is_empty(module_->songs[slot])) module_->songs[slot].name = name;
+	show_imported_song(slot);
+	message((replacing ? "Replaced song " : "Imported song ") + std::to_string(slot + 1) +
+	        (replacing ? ", with the same name." : "."));
 }
 
 void App::show_imported_song(int slot)
