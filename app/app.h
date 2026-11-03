@@ -94,7 +94,6 @@ private:
 
 	// --- instrument operations (instrument_view.cpp) ---
 	void clear_instrument(int ins);
-	void swap_instruments(int a, int b);  // slots, 0-based
 	// Moves slot from to slot to, shifting the slots in between; every note in
 	// every song is renumbered so it keeps playing the same instrument.
 	void move_instrument(int from, int to);
@@ -146,7 +145,8 @@ private:
 	bool double_click_pending_ = false;
 
 	// instrument view state
-	float eq_drag_accum_[3] = {};
+	float ins_cards_h_ = 220;  // height of the settings cards last frame, to size the preview
+	float ins_card_h_ = 200;   // the tallest card's content last frame; all three cards use it
 
 	// dialogs
 	struct Modal;

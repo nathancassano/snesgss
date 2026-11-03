@@ -10,7 +10,8 @@ void apply(ImGuiStyle& style)
 	style.ChildRounding = 8;
 	style.FrameRounding = 6;
 	style.PopupRounding = 8;
-	style.GrabRounding = 4;
+	style.GrabRounding = 2;
+	style.GrabMinSize = 5;  // thin, so a slider's value text stays readable
 	style.TabRounding = 6;
 	style.ScrollbarRounding = 6;
 	style.WindowBorderSize = 0;

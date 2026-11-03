@@ -1,9 +1,11 @@
 // Instrument editor (F3).
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <utility>
 
 #include "app.h"
@@ -25,13 +27,6 @@ void App::clear_instrument(int i)
 	ins = Instrument();
 	ins.ramp_enable = ramp;
 	ins.loop_unroll = unroll;
-	samples_changed();
-}
-
-void App::swap_instruments(int a, int b)
-{
-	gss::swap_instruments(*module_, a, b);
-	editor_->reset_undo();  // the undo copy still has the old numbers
 	samples_changed();
 }
 
@@ -72,14 +67,30 @@ void App::cleanup_instruments()
 // Waveform and envelope preview, as RenderADSR() drew it: 400 pixels per
 // second, grey marks every 1/4 s, the source amplitude in green with the loop
 // start (red) and end (blue), and the ADSR curve in lime.
+namespace {
+
+// SPC700 envelope timings in milliseconds, as the original's preview used
+// them: by AR, DR and SR value; sustain_time -1 means the sound never decays.
+const float attack_time[16] = {4100, 2600, 1500, 1000, 640, 380, 260, 160, 96, 64, 40, 24, 16, 10, 6, 0};
+const float decay_time[8] = {1200, 740, 440, 290, 180, 110, 74, 37};
+const float sustain_level[8] = {1.0f / 8, 2.0f / 8, 3.0f / 8, 4.0f / 8, 5.0f / 8, 6.0f / 8, 7.0f / 8, 1.0f};
+const float sustain_time[32] = {-1, 38000, 28000, 24000, 19000, 14000, 12000, 9400, 7100, 5900, 4700,
+                                3500, 2900, 2400, 1800, 1500, 1200, 880, 740, 590, 440, 370, 290, 220,
+                                180, 150, 110, 92, 74, 55, 37, 18};
+
+// "37 ms", "1.2 s"
+std::string duration(float ms)
+{
+	char buf[32];
+	if (ms < 1000) std::snprintf(buf, sizeof(buf), "%d ms", (int)ms);
+	else std::snprintf(buf, sizeof(buf), "%.1f s", ms / 1000.0f);
+	return buf;
+}
+
+}  // namespace
+
 void draw_instrument_preview(const Instrument& ins, ImVec2 size)
 {
-	static const float attack_time[16] = {4100, 2600, 1500, 1000, 640, 380, 260, 160, 96, 64, 40, 24, 16, 10, 6, 0};
-	static const float decay_time[8] = {1200, 740, 440, 290, 180, 110, 74, 37};
-	static const float sustain_level[8] = {1.0f / 8, 2.0f / 8, 3.0f / 8, 4.0f / 8, 5.0f / 8, 6.0f / 8, 7.0f / 8, 1.0f};
-	static const float sustain_time[32] = {-1, 38000, 28000, 24000, 19000, 14000, 12000, 9400, 7100, 5900, 4700,
-	                                       3500, 2900, 2400, 1800, 1500, 1200, 880, 740, 590, 440, 370, 290, 220,
-	                                       180, 150, 110, 92, 74, 55, 37, 18};
 	const float pps = 400;
 
 	ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -179,173 +190,259 @@ void App::draw_instruments()
 {
 	SongEditor& ed = *editor_;
 	Instrument& ins = module_->instruments[ed.ins_cur];
+	const float s = ui_scale_;
+	const ImGuiStyle& style = ImGui::GetStyle();
+	bool changed = false;
 
-	// --- header: number, name and file actions (the sidebar lists the slots) ---
+	// --- header: which instrument, and what you do with it -------------------
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextColored(theme::v4(theme::AMBER), "%02d", ed.ins_cur + 1);
 	ImGui::SameLine();
 	char name[64];
 	std::snprintf(name, sizeof(name), "%s", ins.name.c_str());
-	ImGui::SetNextItemWidth(300);
-	if (ImGui::InputText("##name", name, 31)) ins.name = name;  // the original edit box held 30 characters
+	ImGui::SetNextItemWidth(320 * s);
+	if (ImGui::InputTextWithHint("##name", "instrument name", name, 31)) ins.name = name;  // the original held 30 characters
 
-	ImGui::SameLine(0, 16);
-	if (ImGui::Button("Import WAV...")) show_file_dialog(FileDialog::IMPORT_WAV);
-	hover_tip("Load a wave from WAV file. The sound should be sampled at 8000, 16000, or 32000 Hz, and tuned to B +21 cent");
-	ImGui::SameLine();
-	if (ImGui::Button("Load")) show_file_dialog(FileDialog::LOAD_INSTRUMENT);
-	ImGui::SameLine();
-	if (ImGui::Button("Save")) show_file_dialog(FileDialog::SAVE_INSTRUMENT);
-	ImGui::SameLine();
-	if (ImGui::Button("Up") && ed.ins_cur > 0) {
-		swap_instruments(ed.ins_cur, ed.ins_cur - 1);
-		--ed.ins_cur;
+	{
+		const char* labels[] = {"Play C-5", "Import WAV...", "Load...", "Save..."};
+		float total = 0;
+		for (const char* l : labels) total += ImGui::CalcTextSize(l).x + style.FramePadding.x * 2;
+		total += style.ItemSpacing.x * 3;
+		ImGui::SameLine(ImGui::GetContentRegionMax().x - total);
+
+		ImGui::BeginDisabled(!ins.has_source());
+		if (ImGui::Button("Play C-5")) play_note(2 + 12 * 5, ed.ins_cur);
+		ImGui::EndDisabled();
+		hover_tip("Preview the instrument. Note keys play it too, in the current octave.");
+		ImGui::SameLine();
+		if (ImGui::Button("Import WAV...")) show_file_dialog(FileDialog::IMPORT_WAV);
+		hover_tip("Load a wave from WAV file. The sound should be sampled at 8000, 16000, or 32000 Hz, and tuned to B +21 cent");
+		ImGui::SameLine();
+		if (ImGui::Button("Load...")) show_file_dialog(FileDialog::LOAD_INSTRUMENT);
+		hover_tip("Load a saved instrument (.gsi) into this slot");
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!ins.has_source());
+		if (ImGui::Button("Save...")) show_file_dialog(FileDialog::SAVE_INSTRUMENT);
+		ImGui::EndDisabled();
+		hover_tip("Save this instrument to a file (.gsi)");
 	}
-	ImGui::SameLine();
-	if (ImGui::Button("Down") && ed.ins_cur < MAX_INSTRUMENTS - 1) {
-		swap_instruments(ed.ins_cur, ed.ins_cur + 1);
-		++ed.ins_cur;
+	ImGui::Spacing();
+
+	// --- an empty slot: say what to do instead of showing settings ------------
+	if (!ins.has_source()) {
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::v4(theme::PANEL));
+		ImGui::BeginChild("empty", ImVec2(0, 150 * s), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+		ImGui::Dummy(ImVec2(0, 20 * s));
+		ImGui::TextUnformatted("This instrument slot is empty.");
+		ImGui::TextColored(theme::v4(theme::MUTED), "Import a WAV file, or load an instrument saved from SNES GSS (.gsi).");
+		ImGui::Spacing();
+		if (ImGui::Button("Import WAV...")) show_file_dialog(FileDialog::IMPORT_WAV);
+		ImGui::SameLine();
+		if (ImGui::Button("Load instrument...")) show_file_dialog(FileDialog::LOAD_INSTRUMENT);
+		ImGui::EndChild();
+		ImGui::PopStyleColor();
+		return;
 	}
-	ImGui::SameLine();
-	if (ImGui::Button("Clear"))
-		confirm("Clear all settings of current instrument, are you sure?", [this] { clear_instrument(editor_->ins_cur); });
 
-	// --- settings ---------------------------------------------------------------
-	ImGui::BeginGroup();
-
-
-	// sample info, as InsUpdateControls() showed it
-	std::string wav, brr;
-	instrument_info(ins, wav, brr);
-	ImGui::TextUnformatted(wav.c_str());
-	ImGui::TextUnformatted(brr.c_str());
-
-	bool changed = false;
-	const float slider_w = 220;
-
-	ImGui::SeparatorText("Envelope");
-	ImGui::SetNextItemWidth(slider_w);
-	changed |= ImGui::SliderInt("AR", &ins.env_ar, 0, 15);
-	hover_tip("Attack rate, slowest to fastest");
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(slider_w);
-	changed |= ImGui::SliderInt("DR", &ins.env_dr, 0, 7);
-	hover_tip("Decay rate, slowest to fastest, it decays to the Sustain Level");
-	ImGui::SetNextItemWidth(slider_w);
-	changed |= ImGui::SliderInt("SL", &ins.env_sl, 0, 7);
-	hover_tip("Sustain level, lowest to highest, the Decay phase ends with this level");
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(slider_w);
-	changed |= ImGui::SliderInt("SR", &ins.env_sr, 0, 31);
-	hover_tip("Sustain Rate, slowest to fastest, it is the speed with that a sound decays to zero after reaching Sustain Level");
-
-	ImGui::SeparatorText("Length and loop");
-	ImGui::SetNextItemWidth(140);
-	if (ImGui::InputInt("Length", &ins.length)) {
-		if (ins.length > ins.source_length) ins.length = ins.source_length;
-		if (ins.length < 0) ins.length = 0;
-		changed = true;
+	// --- what it is: the waveform with loop and envelope, then the numbers ---
+	// the preview takes the room the settings cards leave
+	const float line = ImGui::GetTextLineHeightWithSpacing();
+	float preview_h = ImGui::GetContentRegionAvail().y - ins_cards_h_ - line - style.ItemSpacing.y * 3;
+	if (preview_h < 150 * s) preview_h = 150 * s;
+	draw_instrument_preview(ins, ImVec2(ImGui::GetContentRegionAvail().x, preview_h));
+	{
+		std::string src, brr;
+		instrument_info(ins, src, brr);
+		ImGui::TextColored(theme::v4(theme::MUTED), "%s", src.c_str());
+		ImGui::SameLine(0, 24 * s);
+		ImGui::TextColored(theme::v4(theme::MUTED), "%s", brr.c_str());
 	}
-	ImGui::SameLine();
-	if (ImGui::Button("Max")) {
-		ins.length = ins.source_length;
-		changed = true;
-	}
-	hover_tip("Set max possible sample length");
+	ImGui::Spacing();
 
-	changed |= ImGui::Checkbox("Loop", &ins.loop_enable);
-	hover_tip("Enable loop");
-	ImGui::SameLine();
-	changed |= ImGui::Checkbox("Ramp", &ins.ramp_enable);
-	hover_tip("Smooth out the loop transition");
-	ImGui::SameLine();
-	changed |= ImGui::Checkbox("Unroll", &ins.loop_unroll);
-	hover_tip("Unroll loop to closest 16x rather than resample. Best quality, but takes more memory");
-	ImGui::SameLine();
-	if (ImGui::Button("Loop from WAV")) {
-		if (ins.wav_loop_start >= 0) {
+	// --- how it is made, in the order the encoder works -----------------------
+	const float label_w = 96 * s;
+	auto label = [&](const char* text) {
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextColored(theme::v4(theme::MUTED), "%s", text);
+		ImGui::SameLine(label_w);
+	};
+	auto heading = [&](const char* text) {
+		ImGui::TextColored(theme::v4(theme::FAINT), "%s", text);
+		ImGui::Spacing();
+	};
+	// The cards share one height: each measures what its content needs, and
+	// the next frame draws all three at the tallest of those.
+	float tallest = 0;
+	auto card = [&](const char* id) {
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::v4(theme::PANEL));
+		ImGui::BeginChild(id, ImVec2(0, ins_card_h_), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+		                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+		ImGui::PopStyleColor();
+	};
+	auto end_card = [&]() {
+		const float needed = ImGui::GetCursorPosY() - style.ItemSpacing.y + style.WindowPadding.y;
+		if (needed > tallest) tallest = needed;
+		ImGui::EndChild();
+	};
+
+	const float cards_top = ImGui::GetCursorPosY();
+	if (ImGui::BeginTable("cards", 3, ImGuiTableFlags_SizingStretchSame)) {
+		// Sample: which part of the source plays, and where it loops
+		ImGui::TableNextColumn();
+		card("sample");
+		heading("SAMPLE");
+		label("Length");
+		{
+			const float max_w = ImGui::CalcTextSize("Max").x + style.FramePadding.x * 2;
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - max_w - style.ItemSpacing.x);
+			if (ImGui::InputInt("##length", &ins.length)) {
+				if (ins.length > ins.source_length) ins.length = ins.source_length;
+				if (ins.length < 0) ins.length = 0;
+				changed = true;
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Max")) {
+				ins.length = ins.source_length;
+				changed = true;
+			}
+			hover_tip("Set max possible sample length");
+		}
+		label("Loop");
+		changed |= ImGui::Checkbox("##loop", &ins.loop_enable);
+		hover_tip("Enable loop");
+		ImGui::SameLine();
+		ImGui::BeginDisabled(ins.wav_loop_start < 0);
+		if (ImGui::Button("From WAV")) {
 			ins.loop_start = ins.wav_loop_start;
 			ins.loop_end = ins.wav_loop_end;
+			changed = true;
 		}
-		changed = true;
-	}
-	hover_tip("Take the loop points from WAV file");
+		ImGui::EndDisabled();
+		hover_tip("Take the loop points from WAV file");
 
-	ImGui::SetNextItemWidth(140);
-	if (ImGui::InputInt("Start", &ins.loop_start)) {
-		if (ins.loop_start > ins.source_length - 1) ins.loop_start = ins.source_length - 1;
-		if (ins.loop_start < 0) ins.loop_start = 0;
-		changed = true;
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("To begin")) {
-		ins.loop_start = 0;
-		changed = true;
-	}
-	ImGui::SetNextItemWidth(140);
-	if (ImGui::InputInt("End", &ins.loop_end)) {
-		if (ins.loop_end > ins.source_length - 1) ins.loop_end = ins.source_length - 1;
-		if (ins.loop_end < 0) ins.loop_end = 0;
-		changed = true;
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("To end")) {
-		ins.loop_end = ins.length - 1;
-		changed = true;
-	}
+		ImGui::BeginDisabled(!ins.loop_enable);  // the loop points only matter with the loop on
+		auto loop_point = [&](const char* text, const char* id, int& value, const char* jump, int target) {
+			label(text);
+			const float jump_w = ImGui::CalcTextSize(jump).x + style.FramePadding.x * 2;
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - jump_w - style.ItemSpacing.x);
+			if (ImGui::InputInt(id, &value)) {
+				if (value > ins.source_length - 1) value = ins.source_length - 1;
+				if (value < 0) value = 0;
+				changed = true;
+			}
+			ImGui::SameLine();
+			if (ImGui::Button(jump)) {
+				value = target;
+				changed = true;
+			}
+		};
+		loop_point("Start", "##loopstart", ins.loop_start, "To begin", 0);
+		loop_point("End", "##loopend", ins.loop_end, "To end", ins.length - 1);
+		ImGui::TextColored(theme::v4(theme::FAINT), "Loop of %d samples", ins.loop_end - ins.loop_start + 1);
+		ImGui::EndDisabled();
+		end_card();
 
-	ImGui::SeparatorText("Downsampling");
-	changed |= ImGui::RadioButton("1x", &ins.downsample_factor, 0);
-	hover_tip("Don't downsample the source wave");
-	ImGui::SameLine();
-	changed |= ImGui::RadioButton("2x", &ins.downsample_factor, 1);
-	hover_tip("Downsample the source wave to be twice smaller");
-	ImGui::SameLine();
-	changed |= ImGui::RadioButton("4x", &ins.downsample_factor, 2);
-	hover_tip("Downsample the source wave to be four times smaller");
-
-	ImGui::SeparatorText("Resampling");
-	static const char* const kinds[] = {"Nearest", "Linear", "Cubic", "Sine", "Band-limited"};
-	for (int i = 0; i < 5; ++i) {
-		if (i) ImGui::SameLine();
-		changed |= ImGui::RadioButton(kinds[i], &ins.resample_type, i);
-	}
-
-	ImGui::SeparatorText("Volume and EQ");
-	ImGui::SetNextItemWidth(slider_w);
-	changed |= ImGui::SliderInt("Vol", &ins.source_volume, 0, 255);
-	hover_tip("Change volume of the source wave");
-	if (ins.source_volume > 128) {
+		// Encoding: how the source becomes BRR
+		ImGui::TableNextColumn();
+		card("encoding");
+		heading("ENCODING");
+		label("EQ");
+		{
+			const float reset_w = ImGui::CalcTextSize("Reset").x + style.FramePadding.x * 2;
+			const float w = (ImGui::GetContentRegionAvail().x - reset_w - style.ItemSpacing.x * 3) / 3;
+			const char* eq_tip = "Drag with left mouse button to change EQ settings";
+			ImGui::SetNextItemWidth(w);
+			changed |= ImGui::DragInt("##low", &ins.eq_low, 0.5f, -64, 64, "Low %d");
+			hover_tip(eq_tip);
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(w);
+			changed |= ImGui::DragInt("##mid", &ins.eq_mid, 0.5f, -64, 64, "Mid %d");
+			hover_tip(eq_tip);
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(w);
+			changed |= ImGui::DragInt("##high", &ins.eq_high, 0.5f, -64, 64, "High %d");
+			hover_tip(eq_tip);
+			ImGui::SameLine();
+			if (ImGui::Button("Reset")) {
+				ins.eq_low = ins.eq_mid = ins.eq_high = 0;
+				changed = true;
+			}
+			hover_tip("Reset EQ");
+		}
+		label("Downsample");
+		{
+			static const char* const factors[] = {"1x", "2x", "4x"};
+			static const char* const tips[] = {"Don't downsample the source wave", "Downsample the source wave to be twice smaller",
+			                                   "Downsample the source wave to be four times smaller"};
+			changed |= segmented("down", ins.downsample_factor, factors, tips, 3, ImGui::GetContentRegionAvail().x);
+		}
+		label("Resample");
+		{
+			static const char* const kinds[] = {"Near", "Linear", "Cubic", "Sine", "Band"};
+			static const char* const tips[] = {"Nearest neighbour", "Linear interpolation", "Cubic interpolation",
+			                                   "Sine interpolation", "Band-limited interpolation"};
+			changed |= segmented("resample", ins.resample_type, kinds, tips, 5, ImGui::GetContentRegionAvail().x);
+		}
+		label("Volume");
+		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 34 * s - style.ItemSpacing.x);
+		changed |= ImGui::SliderInt("##vol", &ins.source_volume, 0, 255, "");  // value beside, where the grab can't cover it
+		hover_tip("Change volume of the source wave");
 		ImGui::SameLine();
-		ImGui::TextColored(ImVec4(0.7f, 0.3f, 0.0f, 1.0f), "above 128 boosts the sample and can click on hardware");
+		ImGui::AlignTextToFramePadding();
+		ImGui::Text("%d", ins.source_volume);
+		if (ins.source_volume > 128) {
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::AMBER));
+			ImGui::TextWrapped("Above 128 boosts the sample and can click on hardware.");
+			ImGui::PopStyleColor();
+		}
+		ImGui::BeginDisabled(!ins.loop_enable);  // these only apply to a loop
+		label("Loop");
+		changed |= ImGui::Checkbox("Ramp", &ins.ramp_enable);
+		hover_tip("Smooth out the loop transition");
+		ImGui::SameLine(0, 16 * s);
+		changed |= ImGui::Checkbox("Unroll", &ins.loop_unroll);
+		hover_tip("Unroll loop to closest 16x rather than resample. Best quality, but takes more memory");
+		ImGui::EndDisabled();
+		end_card();
+
+		// Envelope: how a note plays, with the real times
+		ImGui::TableNextColumn();
+		card("envelope");
+		heading("ENVELOPE");
+		auto stage = [&](const char* text, const char* id, int& value, int max, const std::string& shown, const char* tip) {
+			label(text);
+			char both[48];
+			std::snprintf(both, sizeof(both), "%2d  %s", value, shown.c_str());
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 84 * s - style.ItemSpacing.x);
+			changed |= ImGui::SliderInt(id, &value, 0, max, "");
+			hover_tip(tip);
+			ImGui::SameLine();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(both);
+		};
+		auto at = [](int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); };
+		stage("Attack", "##ar", ins.env_ar, 15, duration(attack_time[at(ins.env_ar, 16)]), "Attack rate, slowest to fastest");
+		stage("Decay", "##dr", ins.env_dr, 7, duration(decay_time[at(ins.env_dr, 8)]),
+		      "Decay rate, slowest to fastest, it decays to the Sustain Level");
+		{
+			char level[16];
+			std::snprintf(level, sizeof(level), "%d/8", at(ins.env_sl, 8) + 1);
+			stage("Sustain level", "##sl", ins.env_sl, 7, level,
+			      "Sustain level, lowest to highest, the Decay phase ends with this level");
+		}
+		{
+			const float t = sustain_time[at(ins.env_sr, 32)];
+			stage("Sustain rate", "##sr", ins.env_sr, 31, t < 0 ? std::string("no decay") : duration(t),
+			      "Sustain Rate, slowest to fastest, it is the speed with that a sound decays to zero after reaching Sustain Level");
+		}
+		end_card();
+
+		ImGui::EndTable();
 	}
-	ImGui::SetNextItemWidth(100);
-	changed |= ImGui::DragInt("Low", &ins.eq_low, 0.5f, -64, 64);
-	hover_tip("Drag with left mouse button to change EQ settings");
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(100);
-	changed |= ImGui::DragInt("Mid", &ins.eq_mid, 0.5f, -64, 64);
-	hover_tip("Drag with left mouse button to change EQ settings");
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(100);
-	changed |= ImGui::DragInt("High", &ins.eq_high, 0.5f, -64, 64);
-	hover_tip("Drag with left mouse button to change EQ settings");
-	ImGui::SameLine();
-	if (ImGui::Button("Reset EQ")) {
-		ins.eq_low = ins.eq_mid = ins.eq_high = 0;
-		changed = true;
-	}
-	hover_tip("Reset EQ");
+	ins_cards_h_ = ImGui::GetCursorPosY() - cards_top;
+	if (tallest > 0) ins_card_h_ = tallest;
 
 	if (changed) samples_changed();
-
-	ImGui::Spacing();
-	ImGui::TextDisabled("Note keys play the instrument. Double-click it in the sidebar to play C-5.");
-	ImVec2 size = ImGui::GetContentRegionAvail();
-	if (size.y < 80) size.y = 80;
-	draw_instrument_preview(ins, size);
-
-	ImGui::EndGroup();
 }
 
 }  // namespace gss
