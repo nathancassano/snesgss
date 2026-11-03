@@ -13,6 +13,7 @@
 #include "modal.h"
 #include "song.h"
 #include "theme.h"
+#include "widgets.h"
 
 namespace gss {
 
@@ -190,6 +191,7 @@ void App::draw_instruments()
 
 	ImGui::SameLine(0, 16);
 	if (ImGui::Button("Import WAV...")) show_file_dialog(FileDialog::IMPORT_WAV);
+	hover_tip("Load a wave from WAV file. The sound should be sampled at 8000, 16000, or 32000 Hz, and tuned to B +21 cent");
 	ImGui::SameLine();
 	if (ImGui::Button("Load")) show_file_dialog(FileDialog::LOAD_INSTRUMENT);
 	ImGui::SameLine();
@@ -224,14 +226,18 @@ void App::draw_instruments()
 	ImGui::SeparatorText("Envelope");
 	ImGui::SetNextItemWidth(slider_w);
 	changed |= ImGui::SliderInt("AR", &ins.env_ar, 0, 15);
+	hover_tip("Attack rate, slowest to fastest");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(slider_w);
 	changed |= ImGui::SliderInt("DR", &ins.env_dr, 0, 7);
+	hover_tip("Decay rate, slowest to fastest, it decays to the Sustain Level");
 	ImGui::SetNextItemWidth(slider_w);
 	changed |= ImGui::SliderInt("SL", &ins.env_sl, 0, 7);
+	hover_tip("Sustain level, lowest to highest, the Decay phase ends with this level");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(slider_w);
 	changed |= ImGui::SliderInt("SR", &ins.env_sr, 0, 31);
+	hover_tip("Sustain Rate, slowest to fastest, it is the speed with that a sound decays to zero after reaching Sustain Level");
 
 	ImGui::SeparatorText("Length and loop");
 	ImGui::SetNextItemWidth(140);
@@ -245,12 +251,16 @@ void App::draw_instruments()
 		ins.length = ins.source_length;
 		changed = true;
 	}
+	hover_tip("Set max possible sample length");
 
 	changed |= ImGui::Checkbox("Loop", &ins.loop_enable);
+	hover_tip("Enable loop");
 	ImGui::SameLine();
 	changed |= ImGui::Checkbox("Ramp", &ins.ramp_enable);
+	hover_tip("Smooth out the loop transition");
 	ImGui::SameLine();
 	changed |= ImGui::Checkbox("Unroll", &ins.loop_unroll);
+	hover_tip("Unroll loop to closest 16x rather than resample. Best quality, but takes more memory");
 	ImGui::SameLine();
 	if (ImGui::Button("Loop from WAV")) {
 		if (ins.wav_loop_start >= 0) {
@@ -259,6 +269,7 @@ void App::draw_instruments()
 		}
 		changed = true;
 	}
+	hover_tip("Take the loop points from WAV file");
 
 	ImGui::SetNextItemWidth(140);
 	if (ImGui::InputInt("Start", &ins.loop_start)) {
@@ -285,10 +296,13 @@ void App::draw_instruments()
 
 	ImGui::SeparatorText("Downsampling");
 	changed |= ImGui::RadioButton("1x", &ins.downsample_factor, 0);
+	hover_tip("Don't downsample the source wave");
 	ImGui::SameLine();
 	changed |= ImGui::RadioButton("2x", &ins.downsample_factor, 1);
+	hover_tip("Downsample the source wave to be twice smaller");
 	ImGui::SameLine();
 	changed |= ImGui::RadioButton("4x", &ins.downsample_factor, 2);
+	hover_tip("Downsample the source wave to be four times smaller");
 
 	ImGui::SeparatorText("Resampling");
 	static const char* const kinds[] = {"Nearest", "Linear", "Cubic", "Sine", "Band-limited"};
@@ -300,23 +314,28 @@ void App::draw_instruments()
 	ImGui::SeparatorText("Volume and EQ");
 	ImGui::SetNextItemWidth(slider_w);
 	changed |= ImGui::SliderInt("Vol", &ins.source_volume, 0, 255);
+	hover_tip("Change volume of the source wave");
 	if (ins.source_volume > 128) {
 		ImGui::SameLine();
 		ImGui::TextColored(ImVec4(0.7f, 0.3f, 0.0f, 1.0f), "above 128 boosts the sample and can click on hardware");
 	}
 	ImGui::SetNextItemWidth(100);
 	changed |= ImGui::DragInt("Low", &ins.eq_low, 0.5f, -64, 64);
+	hover_tip("Drag with left mouse button to change EQ settings");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(100);
 	changed |= ImGui::DragInt("Mid", &ins.eq_mid, 0.5f, -64, 64);
+	hover_tip("Drag with left mouse button to change EQ settings");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(100);
 	changed |= ImGui::DragInt("High", &ins.eq_high, 0.5f, -64, 64);
+	hover_tip("Drag with left mouse button to change EQ settings");
 	ImGui::SameLine();
 	if (ImGui::Button("Reset EQ")) {
 		ins.eq_low = ins.eq_mid = ins.eq_high = 0;
 		changed = true;
 	}
+	hover_tip("Reset EQ");
 
 	if (changed) samples_changed();
 

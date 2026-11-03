@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "song.h"
 #include "theme.h"
+#include "widgets.h"
 
 namespace gss {
 
@@ -102,9 +103,7 @@ void App::draw_song_view()
 			ed.clamp_cursor();
 			mark_dirty();
 		}
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("Exported with the driver and played as a sound effect, not as music.\n"
-			                  "Sound effects use channel 1 only.");
+		hover_tip("Mark the song as a sound effect\n\nSound effects use channel 1 only.");
 
 		if (song.effect && !effect_channel_check(song))  // flagged before this rule, e.g. an older project
 			ImGui::TextColored(theme::v4(theme::MUTED), "Channels 2-8 are locked for sound effects. Untick Sound effect to edit them.");
