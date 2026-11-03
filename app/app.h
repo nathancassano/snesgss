@@ -34,7 +34,10 @@ private:
 	enum Tab { TAB_SONG, TAB_INSTRUMENTS, TAB_INFO };
 
 	// --- playback (app.cpp) ---
-	void play_song(Song& s, int start_row, bool mute, int one_sample);
+	bool play_song(Song& s, int start_row, bool mute, int one_sample);
+	// Plays the current song and moves the cursor with it (follow_*).
+	void play_current_song(int start_row, bool mute = true);
+	void update_follow();  // once a frame
 	void play_row(int row);
 	void play_note(int note, int ins);
 	void stop();
@@ -110,6 +113,13 @@ private:
 	SDL_Window* window_ = nullptr;
 	SDL_Renderer* renderer_ = nullptr;
 	SDL_AudioStream* audio_ = nullptr;
+	double audio_latency_ = 0;  // seconds of the device's buffer
+
+	// following the playing song with the cursor
+	bool following_ = false;
+	int follow_song_ = 0;
+	int follow_start_ = 0;
+	int follow_row_ = 0;  // the row last set; another means the user moved
 	ImFont* ui_font_ = nullptr;
 	ImFont* pattern_font_ = nullptr;
 	float pattern_font_size_ = 16.0f;

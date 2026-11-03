@@ -31,6 +31,9 @@ public:
 	void stop();
 	bool playing() const { return active_.load(); }
 
+	// Frames rendered since play() started the song, for following it.
+	long long frames_played() const { return frames_.load(); }
+
 	// Interleaved stereo, frames * 2 samples. Outputs silence when stopped,
 	// fading out from the last sample to avoid a click.
 	void render(int16_t* out, int frames);
@@ -54,6 +57,7 @@ private:
 	std::unique_ptr<Music_Emu, EmuDeleter> emu_;
 	std::atomic<bool> active_{false};
 	std::atomic<int> peak_l_{0}, peak_r_{0};
+	std::atomic<long long> frames_{0};
 	int last_l_ = 0, last_r_ = 0;
 
 	mutable std::mutex tap_mutex_;  // separate from mutex_, so the UI never waits on the emulator

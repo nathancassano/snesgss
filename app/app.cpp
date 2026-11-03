@@ -70,8 +70,15 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 	player_.reset(new SpcPlayer(config_.sample_rate));
 	const SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, config_.sample_rate};
 	audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_callback, player_.get());
-	if (audio_) SDL_ResumeAudioStreamDevice(audio_);
-	else SDL_Log("No audio output: %s", SDL_GetError());
+	if (audio_) {
+		SDL_ResumeAudioStreamDevice(audio_);
+		SDL_AudioSpec dev;
+		int frames = 0;
+		if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio_), &dev, &frames) && dev.freq > 0)
+			audio_latency_ = (double)frames / dev.freq;
+	} else {
+		SDL_Log("No audio output: %s", SDL_GetError());
+	}
 
 	// interface
 	ui_scale_ = SDL_GetWindowDisplayScale(window);
@@ -110,18 +117,53 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 
 // --- playback ---------------------------------------------------------------------
 
-void App::play_song(Song& s, int start_row, bool mute, int one_sample)
+bool App::play_song(Song& s, int start_row, bool mute, int one_sample)
 {
-	if (start_row >= s.length) return;
+	following_ = false;
+	if (start_row >= s.length) return false;
 
 	for (int i = 0; i < CHANNELS; ++i) compiler_.channel_mute[i] = editor_->channel_mute[i];
 
 	std::string error;
 	if (!compiler_.spc_compile(*module_, s, start_row, mute, false, one_sample, &error)) {
 		message(error);
+		return false;
+	}
+	return player_->play(compiler_.spc_image(), SPC_FILE_SIZE);
+}
+
+void App::play_current_song(int start_row, bool mute)
+{
+	SongEditor& ed = *editor_;
+	if (!play_song(ed.song(), start_row, mute, -1)) return;
+	following_ = true;
+	follow_song_ = ed.song_cur;
+	follow_start_ = start_row;
+	follow_row_ = ed.row_cur;
+}
+
+// The driver takes about 7 ticks from the start of an .spc to a channel's
+// first row sounding (measured; startChannel alone waits 4).
+constexpr double FOLLOW_START_TICKS = 7;
+
+void App::update_follow()
+{
+	if (!following_) return;
+	SongEditor& ed = *editor_;
+	if (!player_->playing() || ed.song_cur != follow_song_ || ed.row_cur != follow_row_) {
+		following_ = false;  // stopped, another song, or the user moved the cursor
 		return;
 	}
-	player_->play(compiler_.spc_image(), SPC_FILE_SIZE);
+
+	// what is being heard: rendered, less what is still queued for the device
+	double seconds = (double)player_->frames_played() / player_->sample_rate() - audio_latency_;
+	if (audio_) seconds -= (double)SDL_GetAudioStreamQueued(audio_) / 4 / player_->sample_rate();
+	const int row = song_play_row(ed.song(), follow_start_, seconds * UPDATE_RATE_HZ - FOLLOW_START_TICKS);
+	if (row != ed.row_cur) {
+		ed.row_cur = row;
+		ed.center_view();
+		follow_row_ = row;
+	}
 }
 
 void App::play_row(int row)
@@ -137,7 +179,11 @@ void App::play_note(int note, int ins)
 	play_song(t, 0, false, ins);
 }
 
-void App::stop() { player_->stop(); }
+void App::stop()
+{
+	player_->stop();
+	following_ = false;
+}
 
 // --- project ----------------------------------------------------------------------
 
@@ -543,6 +589,7 @@ void App::frame()
 	if (stats_dirty_ && SDL_GetTicks() >= dirty_at_ + 300) refresh_stats();
 
 	update_output_monitor();
+	update_follow();
 
 	ImGui_ImplSDLRenderer3_NewFrame();
 	ImGui_ImplSDL3_NewFrame();

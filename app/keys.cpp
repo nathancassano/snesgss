@@ -86,8 +86,8 @@ void App::key_down(const SDL_KeyboardEvent& k)
 		case SDLK_F1: select_tab(TAB_SONG); return;
 		case SDLK_F3: select_tab(TAB_INSTRUMENTS); return;
 		case SDLK_F4: select_tab(TAB_INFO); return;
-		case SDLK_F5: play_song(ed.song(), 0, true, -1); return;
-		case SDLK_F7: play_song(ed.song(), ed.row_cur, true, -1); return;
+		case SDLK_F5: play_current_song(0); return;
+		case SDLK_F7: play_current_song(ed.row_cur); return;
 		case SDLK_F8: stop(); return;
 		case SDLK_KP_PLUS:
 			if (ed.song_cur < MAX_SONGS - 1) ed.change_song(ed.song_cur + 1);

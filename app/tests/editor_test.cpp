@@ -172,10 +172,42 @@ static void test_delete_instrument(const char* project)
 	CHECK(!m->instruments[MAX_INSTRUMENTS - 1].has_source());
 }
 
+static void test_song_play_row()
+{
+	auto m = std::make_unique<Module>();
+	Song& s = m->songs[0];
+	for (int row = 0; row < 10; ++row) s.row_mut(row).chn[0].note = 50;
+	s.row_mut(4).speed = 10;  // rows 0-3 last 20 ticks (the default), 4 on 10
+
+	// default markers: it ends on the empty row after the last, looping there
+	CHECK(song_play_row(s, 0, -5) == 0);
+	CHECK(song_play_row(s, 0, 0) == 0);
+	CHECK(song_play_row(s, 0, 19.9) == 0);
+	CHECK(song_play_row(s, 0, 20) == 1);
+	CHECK(song_play_row(s, 0, 89) == 4);
+	CHECK(song_play_row(s, 0, 90) == 5);
+	CHECK(song_play_row(s, 0, 140) == 10);
+	CHECK(song_play_row(s, 0, 1e6) == 10);
+	CHECK(song_play_row(s, 5, 0) == 5);
+	CHECK(song_play_row(s, 5, 10) == 6);
+	CHECK(song_play_row(s, 2, 45) == 4);  // the speed set above the start still counts
+
+	// a loop: rows 2-7 again and again, 80 ticks a time
+	s.length = 8;
+	s.loop_start = 2;
+	CHECK(song_play_row(s, 0, 119) == 7);
+	CHECK(song_play_row(s, 0, 120) == 2);
+	CHECK(song_play_row(s, 0, 160) == 4);
+	CHECK(song_play_row(s, 0, 120 + 80 * 5 + 45) == 4);
+	CHECK(song_play_row(s, 6, 20 + 80 * 3) == 2);
+	CHECK(song_play_row(s, 9, 0) == 9);  // past the end: nothing plays
+}
+
 int main(int argc, char** argv)
 {
 	if (argc > 1) test_delete_instrument(argv[1]);
 	test_delete_song();
+	test_song_play_row();
 	test_sound_effect_channels();
 	if (argc > 1) test_instrument_moves(argv[1]);
 

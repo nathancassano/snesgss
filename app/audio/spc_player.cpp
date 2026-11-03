@@ -24,6 +24,7 @@ bool SpcPlayer::play(const uint8_t* spc, long size)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		emu_.swap(emu);
+		frames_ = 0;
 		active_ = true;
 	}
 	return true;  // the old emulator is deleted here, outside the lock
@@ -48,6 +49,7 @@ void SpcPlayer::render(int16_t* out, int frames)
 			if (gme_play(emu_.get(), samples, out)) {
 				for (int i = 0; i < samples; ++i) out[i] = 0;
 			}
+			frames_ += frames;
 			last_l_ = out[samples - 2];
 			last_r_ = out[samples - 1];
 		} else {

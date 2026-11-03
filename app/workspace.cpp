@@ -179,10 +179,10 @@ void App::draw_transport()
 	SongEditor& ed = *editor_;
 	const float s = ui_scale_;
 
-	if (icon_button("##play", Icon::PLAY, true, "Play from start (F5)", s)) play_song(ed.song(), 0, true, -1);
+	if (icon_button("##play", Icon::PLAY, true, "Play from start (F5)", s)) play_current_song(0);
 	ImGui::SameLine();
 	if (icon_button("##playcur", Icon::PLAY_FROM_CURSOR, false, "Play from cursor (F7, or hold Enter)", s))
-		play_song(ed.song(), ed.row_cur, true, -1);
+		play_current_song(ed.row_cur);
 	ImGui::SameLine();
 	if (icon_button("##stop", Icon::STOP, false, "Stop (F8)", s)) stop();
 
@@ -297,7 +297,7 @@ void App::draw_sidebar()
 				ed.change_song(i);
 			}
 			select_tab(TAB_SONG);  // show the song in the pattern view
-			if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) play_song(ed.song(), 0, false, -1);
+			if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) play_current_song(0, false);
 		}
 	}
 	ImGui::EndChild();

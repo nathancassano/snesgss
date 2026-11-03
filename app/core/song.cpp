@@ -1,7 +1,9 @@
 #include "song.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
+#include <vector>
 
 namespace gss {
 
@@ -115,6 +117,42 @@ int song_duration_seconds(const Song& s)
 	if (!duration) return 0;
 	if (duration < UPDATE_RATE_HZ) return 1;
 	return duration / UPDATE_RATE_HZ;
+}
+
+int song_play_row(const Song& s, int start_row, double ticks)
+{
+	// the length and loop as Compiler::channel_compile sets them
+	int length = s.length;
+	int loop_start = s.loop_start;
+	if (!loop_start && length == MAX_ROWS - 1) {
+		length = song_find_last_row(s) + 2;
+		loop_start = length - 1;
+	}
+	if (length > MAX_ROWS) length = MAX_ROWS;
+	if (start_row < 0 || start_row >= length || ticks < 0) return start_row;
+	if (loop_start < 0 || loop_start >= length) loop_start = 0;
+
+	// each row lasts the speed set at or above it
+	std::vector<int> speed((size_t)length);
+	int sp = DEFAULT_SPEED;
+	for (int row = 0; row < length; ++row) {
+		if (s.row(row).speed) sp = s.row(row).speed;
+		speed[(size_t)row] = sp;
+	}
+
+	for (int row = start_row; row < length; ++row) {
+		if (ticks < speed[(size_t)row]) return row;
+		ticks -= speed[(size_t)row];
+	}
+
+	double loop = 0;
+	for (int row = loop_start; row < length; ++row) loop += speed[(size_t)row];
+	ticks = std::fmod(ticks, loop);
+	for (int row = loop_start; row < length; ++row) {
+		if (ticks < speed[(size_t)row]) return row;
+		ticks -= speed[(size_t)row];
+	}
+	return length - 1;
 }
 
 void delete_song(Module& m, int i)

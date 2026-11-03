@@ -13,6 +13,10 @@ bool channel_is_empty(const Song& s, int chn);  // no notes in 0..length-1
 int song_find_last_row(const Song& s);  // markers ignored, 0 if empty
 void song_clean_up(Song& s);  // drop repeated instrument/volume values
 int song_duration_seconds(const Song& s);
+// The row playing ticks driver ticks (1/160 s) after playback started at
+// start_row, following the compiler: each row lasts its speed, and after the
+// end it loops (with the default markers, on the empty row after the last).
+int song_play_row(const Song& s, int start_row, double ticks);
 
 // Removes song i: the songs after it move up one slot and the last slot
 // becomes an empty song.
