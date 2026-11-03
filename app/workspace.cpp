@@ -202,10 +202,6 @@ void App::draw_transport()
 	stepper("Measure", "measure", measure, 2, 16, s);
 	if (measure != ed.song().measure) ed.song().measure = measure;
 
-	ImGui::SameLine(0, 16 * s);
-	ImGui::Checkbox("Auto instrument", &ed.auto_number);
-	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Entering a note also writes the current instrument number");
-
 	// right-aligned: the output monitor (levels), Memory, then Export
 	const float button_w = 90 * s, gap = ImGui::GetStyle().ItemSpacing.x;
 	const float monitor_w = 180 * s;
