@@ -64,6 +64,14 @@ void SpcPlayer::render(int16_t* out, int frames)
 		}
 	}
 
+	{
+		std::lock_guard<std::mutex> lock(tap_mutex_);
+		for (int i = 0; i < samples; i += 2) {
+			tap_[tap_pos_] = ((float)out[i] + (float)out[i + 1]) / 65536.0f;
+			tap_pos_ = (tap_pos_ + 1) % TAP_SIZE;
+		}
+	}
+
 	int pl = 0, pr = 0;
 	for (int i = 0; i < samples; i += 2) {
 		const int l = std::abs((int)out[i]);
@@ -73,6 +81,17 @@ void SpcPlayer::render(int16_t* out, int frames)
 	}
 	peak_l_ = pl;
 	peak_r_ = pr;
+}
+
+void SpcPlayer::recent_samples(float* out, int count) const
+{
+	if (count > TAP_SIZE) count = TAP_SIZE;
+	std::lock_guard<std::mutex> lock(tap_mutex_);
+	int pos = (tap_pos_ - count + TAP_SIZE) % TAP_SIZE;
+	for (int i = 0; i < count; ++i) {
+		out[i] = tap_[pos];
+		pos = (pos + 1) % TAP_SIZE;
+	}
 }
 
 }  // namespace gss

@@ -21,6 +21,17 @@ void SongEditor::change_song(int s)
 	if (s < 0 || s >= MAX_SONGS) return;
 	song_cur = s;
 	reset_undo();
+	clamp_cursor();
+}
+
+void SongEditor::clamp_cursor()
+{
+	// a cursor in a locked channel goes to the same field of channel 1
+	if (col_cur > last_column()) move_cursor(row_cur, 2 + (col_cur - 2) % 5, false);
+	if (!has_selection()) return;
+	if (sel_col_s > last_column()) sel_col_s = last_column();
+	if (sel_col_e > last_column()) sel_col_e = last_column();
+	update_selection();
 }
 
 void SongEditor::clear_song(int s)
@@ -59,6 +70,7 @@ void SongEditor::move_cursor(int row, int col, bool relative)
 	// leave it on row -1. Clamp first.
 	if (row_cur < 0) row_cur = 0;
 	if (row_cur > MAX_ROWS - 1) row_cur = MAX_ROWS - 1;
+	if (col_cur > last_column()) col_cur = last_column();
 
 	reset_number = true;
 
@@ -79,13 +91,17 @@ void SongEditor::move_row(int off) { move_cursor(off, 0, true); }
 void SongEditor::move_col(int off)
 {
 	int col = col_cur + off;
-	if (col < 1) col = 41;
-	if (col > 41) col = 1;
+	if (col < 1) col = last_column();
+	if (col > last_column()) col = 1;
 	move_cursor(row_cur, col, false);
 }
 
 void SongEditor::move_channel(int off)
 {
+	if (song().effect) {  // only channel 1 is open
+		move_cursor(row_cur, col_cur < 2 ? 2 : col_cur, false);
+		return;
+	}
 	if (col_cur < 2) {
 		move_cursor(row_cur, off < 0 ? 2 + 5 * 8 - 5 : 2, false);
 		return;
@@ -148,6 +164,7 @@ void SongEditor::reset_selection()
 void SongEditor::start_selection(int col, int row)
 {
 	if (col < 1) return;
+	if (col > last_column()) col = last_column();
 	sel_col_s = sel_col_e = col;
 	sel_row_s = sel_row_e = row;
 	update_selection();
@@ -190,7 +207,7 @@ void SongEditor::set_channel_selection(bool channel, bool section)
 		}
 	} else {
 		sel_col_s = 1;
-		sel_col_e = 1 + 8 * 5;
+		sel_col_e = last_column();
 	}
 
 	sel_row_s = from;
@@ -396,7 +413,7 @@ void SongEditor::paste(bool shift, bool mix)
 		}
 
 		++col;
-		if (col >= COLUMNS) break;
+		if (col > last_column()) break;  // never into locked channels
 	}
 }
 

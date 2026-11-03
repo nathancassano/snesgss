@@ -63,8 +63,81 @@ static void test_instrument_moves(const char* project)
 	CHECK(sources == 7);  // test_features has seven samples; none lost or duplicated
 }
 
+static void test_sound_effect_channels()
+{
+	auto m = std::make_unique<Module>();
+	SongEditor ed(*m);
+	Song& s = m->songs[0];
+	std::string error;
+
+	CHECK(effect_channel_check(s, &error));  // empty
+	s.row_mut(3).chn[0].note = 50;
+	CHECK(effect_channel_check(s, &error));  // channel 1 only
+	s.row_mut(5).chn[1].note = 50;
+	CHECK(!effect_channel_check(s, &error));  // channels 1 and 2
+	CHECK(error.find("2 channels") != std::string::npos);
+	s.row_mut(3).chn[0].note = 0;
+	CHECK(!effect_channel_check(s, &error));  // channel 2 only
+	CHECK(error.find("channel 2") != std::string::npos);
+	s.row_mut(5).chn[1].note = 0;
+
+	// an effect song: only channel 1's columns (1..6) are open
+	s.effect = true;
+	ed.move_cursor(0, 6, false);
+	ed.move_col(1);
+	CHECK(ed.col_cur == 1);  // wraps within channel 1
+	ed.move_col(-1);
+	CHECK(ed.col_cur == 6);
+	ed.move_cursor(0, 3, false);
+	ed.move_channel(1);
+	CHECK(ed.col_cur == 3);  // Tab stays in channel 1
+	ed.move_cursor(0, 20, false);
+	CHECK(ed.col_cur == 6);  // clamped
+	ed.select_all_or_section();
+	CHECK(ed.sel_col_s == 1 && ed.sel_col_e == 6);
+
+	// a two-channel block pasted into an effect stops at channel 1
+	s.effect = false;
+	s.row_mut(0).chn[0].note = 30;
+	s.row_mut(0).chn[1].note = 40;
+	ed.move_cursor(0, 2, false);
+	ed.shift_down = true;
+	ed.move_cursor(0, 7, false);
+	ed.shift_down = false;
+	ed.copy_cut(true, false, false);
+	m->songs[1].effect = true;
+	ed.change_song(1);
+	ed.move_cursor(0, 2, false);
+	ed.paste(false, false);
+	CHECK(m->songs[1].row(0).chn[0].note == 30);
+	CHECK(m->songs[1].row(0).chn[1].note == 0);
+
+	// unticking unlocks the channels
+	m->songs[1].effect = false;
+	ed.move_cursor(0, 20, false);
+	CHECK(ed.col_cur == 20);
+}
+
+static void test_delete_song()
+{
+	auto m = std::make_unique<Module>();
+	m->songs[0].name = "a";
+	m->songs[1].name = "b";
+	m->songs[2].name = "c";
+	m->songs[2].row_mut(4).chn[0].note = 50;
+	m->songs[MAX_SONGS - 1].name = "last";
+
+	delete_song(*m, 1);
+	CHECK(m->songs[0].name == "a");
+	CHECK(m->songs[1].name == "c" && m->songs[1].row(4).chn[0].note == 50);  // moved up with its notes
+	CHECK(m->songs[MAX_SONGS - 2].name == "last");
+	CHECK(m->songs[MAX_SONGS - 1].name == "untitled" && song_is_empty(m->songs[MAX_SONGS - 1]));
+}
+
 int main(int argc, char** argv)
 {
+	test_delete_song();
+	test_sound_effect_channels();
 	if (argc > 1) test_instrument_moves(argv[1]);
 
 	auto m = std::make_unique<Module>();

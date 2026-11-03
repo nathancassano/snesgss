@@ -65,6 +65,8 @@ private:
 	void draw_sidebar();
 	void draw_center();          // pattern, instrument editor or memory (F1, F3, F4)
 	void draw_status_bar();
+	void draw_output_monitor(float width, float height);  // the toolbar's output levels
+	void update_output_monitor();
 	void draw_song_view();       // song_view.cpp
 	void draw_instruments();     // instrument_view.cpp
 	void draw_info();            // info_view.cpp
@@ -98,6 +100,10 @@ private:
 	void move_instrument(int from, int to);
 	void cleanup_instruments();
 
+	// --- song operations (workspace.cpp), both ask first ---
+	void clear_song_at(int i);
+	void delete_song_at(int i);
+
 	SDL_Window* window_ = nullptr;
 	SDL_Renderer* renderer_ = nullptr;
 	SDL_AudioStream* audio_ = nullptr;
@@ -111,6 +117,10 @@ private:
 	Compiler compiler_;
 	std::unique_ptr<SongEditor> editor_;
 	std::unique_ptr<SpcPlayer> player_;
+
+	// output monitor, as the original's: levels with falling peak markers
+	int out_l_ = 0, out_r_ = 0, peak_l_ = 0, peak_r_ = 0;  // 0..32768
+	Uint64 monitor_tick_ = 0;  // the original updated every 25 ms
 
 	std::string module_path_;
 	std::string module_name_ = "untitled.gsm";

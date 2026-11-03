@@ -1,6 +1,8 @@
 // Song queries shared by the compiler, file I/O and the editor.
 #pragma once
 
+#include <string>
+
 #include "model.h"
 
 namespace gss {
@@ -11,6 +13,14 @@ bool channel_is_empty(const Song& s, int chn);  // no notes in 0..length-1
 int song_find_last_row(const Song& s);  // markers ignored, 0 if empty
 void song_clean_up(Song& s);  // drop repeated instrument/volume values
 int song_duration_seconds(const Song& s);
+
+// Removes song i: the songs after it move up one slot and the last slot
+// becomes an empty song.
+void delete_song(Module& m, int i);
+
+// Sound effects play from one channel: whether s may be marked as one, which
+// needs every note in channel 1. On failure *error says why.
+bool effect_channel_check(const Song& s, std::string* error = nullptr);
 
 // Instrument slot moves. Every note in every song is renumbered so it keeps
 // playing the same instrument. Slots are 0-based.

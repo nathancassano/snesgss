@@ -511,6 +511,8 @@ void App::frame()
 
 	if (stats_dirty_ && SDL_GetTicks() >= dirty_at_ + 300) refresh_stats();
 
+	update_output_monitor();
+
 	ImGui_ImplSDLRenderer3_NewFrame();
 	ImGui_ImplSDL3_NewFrame();
 	ImGui::NewFrame();

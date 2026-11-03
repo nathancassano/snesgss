@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "app.h"
 #include "brr.h"
@@ -115,6 +116,35 @@ void App::refresh_stats()
 	stats_dirty_ = false;
 }
 
+void App::clear_song_at(int i)
+{
+	char text[160];
+	std::snprintf(text, sizeof(text), "Clear song %02d \"%s\"? Its notes, name and settings will be lost.", i + 1,
+	              module_->songs[i].name.c_str());
+	confirm(text, [this, i] {
+		stop();
+		if (i == editor_->song_cur) editor_->clear_song(i);  // also resets the cursor and undo
+		else module_->songs[i] = Song();
+		mark_dirty();
+	});
+}
+
+void App::delete_song_at(int i)
+{
+	char text[200];
+	std::snprintf(text, sizeof(text), "Delete song %02d \"%s\"? The songs after it move up one place.", i + 1,
+	              module_->songs[i].name.c_str());
+	confirm(text, [this, i] {
+		stop();
+		delete_song(*module_, i);
+		int cur = editor_->song_cur;
+		if (cur > i) --cur;  // the current song keeps its data, one slot up
+		editor_->change_song(cur);
+		if (cur == i) editor_->reset_view();  // the current song was the one deleted
+		mark_dirty();
+	});
+}
+
 void App::draw_transport()
 {
 	SongEditor& ed = *editor_;
@@ -147,9 +177,12 @@ void App::draw_transport()
 	ImGui::Checkbox("Auto instrument", &ed.auto_number);
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Entering a note also writes the current instrument number");
 
-	// right-aligned: Memory, then Export
+	// right-aligned: the output monitor (levels), Memory, then Export
 	const float button_w = 90 * s, gap = ImGui::GetStyle().ItemSpacing.x;
-	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - button_w * 2 - gap);
+	const float monitor_w = 180 * s;
+	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - button_w * 2 - gap * 2 - monitor_w - 12 * s);
+	draw_output_monitor(monitor_w, 34 * s);
+	ImGui::SameLine(0, gap + 12 * s);
 	const bool memory_shown = tab_ == TAB_INFO;
 	if (memory_shown) ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::AMBER));
 	if (ImGui::Button("Memory", ImVec2(button_w, 34 * s))) select_tab(TAB_INFO);
@@ -202,6 +235,15 @@ void App::draw_sidebar()
 			dl->AddRectFilled(ImVec2(right - w, ty - 1), ImVec2(right, ty + ImGui::GetTextLineHeight() + 1), theme::rgb(0x1f, 0x3a, 0x2b), 4 * s);
 			dl->AddText(ImVec2(right - w + 5 * s, ty), theme::GREEN, "SFX");
 		}
+		// right click: Clear or Delete
+		if (!is_new && ImGui::BeginPopupContextItem()) {
+			ImGui::TextDisabled("%02d  %s", i + 1, song.name.c_str());
+			ImGui::Separator();
+			if (ImGui::MenuItem("Clear")) clear_song_at(i);
+			if (ImGui::MenuItem("Delete")) delete_song_at(i);
+			ImGui::EndPopup();
+		}
+
 		// drag a song onto another position to move it there
 		if (!is_new && ImGui::BeginDragDropSource()) {
 			ImGui::SetDragDropPayload("GSS_SONG", &i, sizeof(i));
@@ -245,25 +287,6 @@ void App::draw_sidebar()
 		select_tab(TAB_SONG);
 		mark_dirty();
 	}
-
-	Song& song = ed.song();
-	char name[256];
-	std::snprintf(name, sizeof(name), "%s", song.name.c_str());
-	ImGui::SetNextItemWidth(-1);
-	if (ImGui::InputTextWithHint("##songname", "song name", name, sizeof(name))) song.name = name;
-	ImGui::Checkbox("Sound effect", &song.effect);
-	ImGui::SameLine(ImGui::GetContentRegionMax().x - 64 * s);
-	if (ImGui::ArrowButton("##songup", ImGuiDir_Up) && ed.song_cur > 0) {
-		std::swap(module_->songs[ed.song_cur - 1], module_->songs[ed.song_cur]);
-		ed.change_song(ed.song_cur - 1);
-	}
-	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move song up");
-	ImGui::SameLine();
-	if (ImGui::ArrowButton("##songdown", ImGuiDir_Down) && ed.song_cur < MAX_SONGS - 1) {
-		std::swap(module_->songs[ed.song_cur + 1], module_->songs[ed.song_cur]);
-		ed.change_song(ed.song_cur + 1);
-	}
-	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move song down");
 
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -348,6 +371,47 @@ void App::draw_sidebar()
 	}
 }
 
+void App::update_output_monitor()
+{
+	// every 25 ms, like the original's monitor timer
+	const Uint64 now = SDL_GetTicks();
+	if (now < monitor_tick_ + 25) return;
+	monitor_tick_ = now;
+
+	out_l_ = player_->peak_left();
+	out_r_ = player_->peak_right();
+	peak_l_ = out_l_ > peak_l_ ? out_l_ : (peak_l_ > 512 ? peak_l_ - 512 : 0);
+	peak_r_ = out_r_ > peak_r_ ? out_r_ : (peak_r_ > 512 ? peak_r_ - 512 : 0);
+}
+
+void App::draw_output_monitor(float width, float height)
+{
+	const float s = ui_scale_;
+	const ImVec2 p = ImGui::GetCursorScreenPos();
+	ImGui::Dummy(ImVec2(width, height));
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Output monitor: left and right levels");
+
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), theme::BG, 6 * s);
+
+	// two level bars with peak markers, as the original drew them
+	const float pad = 6 * s, label_w = 12 * s;
+	const float bar_x = p.x + pad + label_w, bar_w = width - pad * 2 - label_w;
+	const float bar_h = (height - pad * 2 - 4 * s) / 2;
+	auto bar = [&](float y, const char* label, int out, int peak) {
+		dl->AddText(ImVec2(p.x + pad, y + (bar_h - ImGui::GetTextLineHeight()) / 2), theme::FAINT, label);
+		dl->AddRectFilled(ImVec2(bar_x, y), ImVec2(bar_x + bar_w, y + bar_h), theme::rgb(0x1c, 0x22, 0x2e), 2 * s);
+		const float w = bar_w * (float)out / 32768.0f;
+		dl->AddRectFilled(ImVec2(bar_x, y), ImVec2(bar_x + w, y + bar_h), theme::GREEN, 2 * s);
+		float px = bar_x + bar_w * (float)peak / 32768.0f;
+		if (px < bar_x + 1) px = bar_x + 1;
+		if (px > bar_x + bar_w - 2) px = bar_x + bar_w - 2;
+		if (peak > 0) dl->AddRectFilled(ImVec2(px - 1 * s, y), ImVec2(px + 1 * s, y + bar_h), theme::AMBER);
+	};
+	bar(p.y + pad, "L", out_l_, peak_l_);
+	bar(p.y + pad + bar_h + 4 * s, "R", out_r_, peak_r_);
+}
+
 void App::draw_status_bar()
 {
 	const CompileStats& st = compiler_.stats();
@@ -419,6 +483,9 @@ void App::draw_workspace()
 	ImGui::Begin("workspace", nullptr,
 	             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
 	                 ImGuiWindowFlags_NoBringToFrontOnFocus);
+	// Tab moves between channels in the pattern, so it must not also move
+	// keyboard focus into a text field (which would then take the note keys)
+	ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
 	ImGui::PopStyleVar();
 
 	const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -463,6 +530,7 @@ void App::draw_workspace()
 	dl->AddLine(ImVec2(origin.x, body_y + body_h), ImVec2(origin.x + size.x, body_y + body_h), theme::BORDER);
 	dl->AddLine(ImVec2(origin.x + side_w, body_y), ImVec2(origin.x + side_w, body_y + body_h), theme::BORDER);
 
+	ImGui::PopItemFlag();
 	ImGui::End();
 }
 

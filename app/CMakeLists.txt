@@ -58,7 +58,7 @@ if(NOT MSVC)
 	target_compile_options(gme PRIVATE -w)
 endif()
 
-add_library(gssaudio STATIC audio/spc_player.cpp)
+add_library(gssaudio STATIC audio/spc_player.cpp audio/tuner.cpp)
 target_include_directories(gssaudio PUBLIC audio)
 target_link_libraries(gssaudio PUBLIC gme)
 target_compile_options(gssaudio PRIVATE ${SNESGSS_WARNINGS})

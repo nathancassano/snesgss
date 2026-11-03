@@ -6,6 +6,7 @@
 
 #include "app.h"
 #include "imgui.h"
+#include "song.h"
 #include "theme.h"
 
 namespace gss {
@@ -82,6 +83,33 @@ void App::draw_song_view()
 	SongEditor& ed = *editor_;
 	const Song& s = ed.song();
 
+	// song properties: number, name and the sound effect flag
+	{
+		Song& song = ed.song();
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextColored(theme::v4(theme::FAINT), "%02d", ed.song_cur + 1);
+		ImGui::SameLine();
+		char name[256];
+		std::snprintf(name, sizeof(name), "%s", song.name.c_str());
+		ImGui::SetNextItemWidth(320);
+		if (ImGui::InputTextWithHint("##songname", "song name", name, sizeof(name))) song.name = name;
+		ImGui::SameLine(0, 16);
+		bool effect = song.effect;
+		if (ImGui::Checkbox("Sound effect", &effect)) {
+			std::string error;
+			if (effect && !effect_channel_check(song, &error)) message(error);  // refused, stays music
+			else song.effect = effect;
+			ed.clamp_cursor();
+			mark_dirty();
+		}
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Exported with the driver and played as a sound effect, not as music.\n"
+			                  "Sound effects use channel 1 only.");
+
+		if (song.effect && !effect_channel_check(song))  // flagged before this rule, e.g. an older project
+			ImGui::TextColored(theme::v4(theme::MUTED), "Channels 2-8 are locked for sound effects. Untick Sound effect to edit them.");
+	}
+
 	ImGui::PushFont(pattern_font_, pattern_font_size_);
 	char_w_ = ImGui::CalcTextSize("1").x;
 	char_h_ = ImGui::GetTextLineHeight();
@@ -122,7 +150,8 @@ void App::draw_song_view()
 	for (int chn = 0; chn < CHANNELS; ++chn) {
 		char h[16];
 		std::snprintf(h, sizeof(h), ed.channel_mute[chn] ? " CH%d  mute " : " CHANNEL%d ", chn + 1);
-		cell(9 + chn * 11, 0, h, ed.channel_mute[chn] ? theme::EMPTY : theme::TEXT_SOFT, theme::BAR);
+		const bool locked = s.effect && chn > 0;  // sound effects use channel 1 only
+		cell(9 + chn * 11, 0, h, (ed.channel_mute[chn] || locked) ? theme::EMPTY : theme::TEXT_SOFT, theme::BAR);
 	}
 
 	int row2x = pattern_top_row2x();
@@ -189,39 +218,42 @@ void App::draw_song_view()
 			for (int chn = 0; chn < CHANNELS; ++chn) {
 				const NoteField& n = r.chn[chn];
 				const int base = chn * 5 + 2;
+				const bool locked = s.effect && chn > 0;
+				const ImU32 cbg = locked ? theme::BG : bg;
+				auto field = [&](ImU32 c) { return locked ? theme::EMPTY : c; };
 
-				colors(row, base, bg, theme::TEXT, n.note == 0, fg, b);
+				colors(row, base, cbg, field(theme::TEXT), n.note == 0, fg, b);
 				if (n.note == 0) std::snprintf(buf, sizeof(buf), "...");
 				else if (n.note == 1) std::snprintf(buf, sizeof(buf), "---");
 				else std::snprintf(buf, sizeof(buf), "%s%d", NOTE_NAMES[(n.note - 2) % 12], ((n.note - 2) / 12) % 10);
 				cell(x, y, buf, fg, b);
 				x += 3;
 
-				colors(row, base + 1, bg, theme::AMBER, !n.instrument, fg, b);
+				colors(row, base + 1, cbg, field(theme::AMBER), !n.instrument, fg, b);
 				if (n.instrument) std::snprintf(buf, sizeof(buf), "%02d", n.instrument % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, base + 2, bg, theme::GREEN, n.volume == 255, fg, b);
+				colors(row, base + 2, cbg, field(theme::GREEN), n.volume == 255, fg, b);
 				if (n.volume != 255) std::snprintf(buf, sizeof(buf), "%02d", n.volume % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, base + 3, bg, theme::CYAN, !n.effect, fg, b);
+				colors(row, base + 3, cbg, field(theme::CYAN), !n.effect, fg, b);
 				buf[0] = n.effect ? (char)n.effect : '.';
 				buf[1] = 0;
 				cell(x, y, buf, fg, b);
 				x += 1;
 
-				colors(row, base + 4, bg, theme::CYAN, n.value == 255, fg, b);
+				colors(row, base + 4, cbg, field(theme::CYAN), n.value == 255, fg, b);
 				if (n.value != 255) std::snprintf(buf, sizeof(buf), "%02d", n.value % 100);
 				else std::snprintf(buf, sizeof(buf), "..");
 				cell(x, y, buf, fg, b);
 				x += 2;
 
-				colors(row, -1, bg, theme::TEXT, false, fg, b);
+				colors(row, -1, cbg, theme::TEXT, false, fg, b);
 				cell(x, y, " ", fg, b);
 				x += 1;
 			}
@@ -254,7 +286,7 @@ void App::draw_song_view()
 			} else if (left) {
 				const int col = COLUMN_AT[mcol];
 				const int row = pattern_screen_to_row(mline - 1);
-				if (col >= 0 && row >= 0 && row < MAX_ROWS) {
+				if (col >= 0 && row >= 0 && row < MAX_ROWS && !ed.column_locked(col)) {
 					if (col >= 1) ed.start_selection(col, row);
 					ed.move_cursor(row, col, false);
 					ed.col_cur_prev = -1;
@@ -281,7 +313,7 @@ void App::draw_song_view()
 		if (mcol >= 0 && mcol < ROW_CHARS && mline > 0) {
 			const int col = COLUMN_AT[mcol];
 			const int row = pattern_screen_to_row(mline - 1);
-			if (col >= 1 && row >= 0 && row < MAX_ROWS) {
+			if (col >= 1 && row >= 0 && row < MAX_ROWS && !ed.column_locked(col)) {
 				ed.sel_col_e = col;
 				ed.sel_row_e = row;
 				ed.update_selection();

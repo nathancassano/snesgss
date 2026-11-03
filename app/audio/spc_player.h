@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 struct Music_Emu;
 
@@ -38,6 +39,11 @@ public:
 	int peak_left() const { return peak_l_.load(); }
 	int peak_right() const { return peak_r_.load(); }
 
+	// The most recent output mixed to mono, -1..1, oldest first, for
+	// visualisations. count is at most TAP_SIZE.
+	static constexpr int TAP_SIZE = 4096;
+	void recent_samples(float* out, int count) const;
+
 private:
 	struct EmuDeleter {
 		void operator()(Music_Emu* e) const;
@@ -49,6 +55,10 @@ private:
 	std::atomic<bool> active_{false};
 	std::atomic<int> peak_l_{0}, peak_r_{0};
 	int last_l_ = 0, last_r_ = 0;
+
+	mutable std::mutex tap_mutex_;  // separate from mutex_, so the UI never waits on the emulator
+	std::vector<float> tap_ = std::vector<float>(TAP_SIZE, 0.0f);
+	int tap_pos_ = 0;
 };
 
 }  // namespace gss

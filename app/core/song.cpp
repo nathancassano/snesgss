@@ -117,6 +117,41 @@ int song_duration_seconds(const Song& s)
 	return duration / UPDATE_RATE_HZ;
 }
 
+void delete_song(Module& m, int i)
+{
+	if (i < 0 || i >= MAX_SONGS) return;
+	std::rotate(m.songs + i, m.songs + i + 1, m.songs + MAX_SONGS);
+	m.songs[MAX_SONGS - 1] = Song();
+}
+
+bool effect_channel_check(const Song& s, std::string* error)
+{
+	bool has_notes[CHANNELS] = {};
+	if (s.allocated())
+		for (int row = 0; row < MAX_ROWS; ++row)
+			for (int chn = 0; chn < CHANNELS; ++chn)
+				if (s.row(row).chn[chn].note) has_notes[chn] = true;
+
+	int count = 0, only = -1;
+	for (int chn = 0; chn < CHANNELS; ++chn)
+		if (has_notes[chn]) {
+			++count;
+			only = chn;
+		}
+
+	if (count > 1) {
+		if (error)
+			*error = "A sound effect can use only one channel, and this song has notes in " + std::to_string(count) + " channels.";
+		return false;
+	}
+	if (count == 1 && only > 0) {
+		if (error)
+			*error = "A sound effect plays from channel 1. Move the notes in channel " + std::to_string(only + 1) + " to channel 1 first.";
+		return false;
+	}
+	return true;
+}
+
 namespace {
 
 // Rewrites the instrument number of every note in every song through map,

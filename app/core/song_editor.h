@@ -41,6 +41,11 @@ public:
 	int sel_col_s = 2, sel_row_s = 0, sel_col_e = 2, sel_row_e = 0;
 	int sel_width = 0, sel_height = 0;
 
+	// Sound effects use channel 1 only: the columns of channels 2-8 are locked.
+	int last_column() const { return song().effect ? 6 : COLUMNS - 1; }
+	bool column_locked(int col) const { return col > last_column(); }
+	void clamp_cursor();  // after the song or its sound effect flag changes
+
 	bool undo_available() const { return undo_available_; }
 	bool has_selection() const { return sel_width && sel_height; }
 	int sel_col_min() const { return sel_col_s < sel_col_e ? sel_col_s : sel_col_e; }
