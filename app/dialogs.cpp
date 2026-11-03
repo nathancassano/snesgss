@@ -213,10 +213,18 @@ void App::open_subsong_dialog(std::string ftm_data)
 		bool ok = false;
 		const bool open = ok_cancel("Import", ok);
 		if (ok) {
-			std::string error;
-			if (!import_famitracker_text(*data, subsong, *module_, editor_->song_cur, &error)) message(error);
-			editor_->reset_undo();
-			compiler_.compile_all_songs(*module_);
+			const int target = import_song_slot();
+			if (target >= 0) {
+				std::string error;
+				if (import_famitracker_text(*data, subsong, *module_, target, &error)) {
+					show_imported_song(target);
+					message("Imported song " + std::to_string(target + 1) + ".");
+				} else {
+					message(error);
+				}
+				editor_->reset_undo();
+				compiler_.compile_all_songs(*module_);
+			}
 		}
 		return open;
 	};

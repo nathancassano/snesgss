@@ -96,6 +96,10 @@ private:
 	void open_section_list();
 	void open_section_name();
 	void open_subsong_dialog(std::string ftm_data);
+	// Song imports go after the last song in use, so none is overwritten:
+	// the slot, or -1 (after a message) if there is none.
+	int import_song_slot();
+	void show_imported_song(int slot);  // selects it, if the import left anything there
 
 	// --- instrument operations (instrument_view.cpp) ---
 	void clear_instrument(int ins);

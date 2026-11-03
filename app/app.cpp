@@ -405,20 +405,14 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			break;
 		}
 	{
-		// the songs go after the last one in use, so none is overwritten
-		const int target = song_append_slot(*module_);
-		if (target >= MAX_SONGS) {
-			message("There is no free song slot after the last song in use.");
-			break;
-		}
+		const int target = import_song_slot();
+		if (target < 0) break;
 		XmImportInfo info;
 		if (!import_xm(data, *module_, target, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info) ||
 		    !error.empty()) {
 			message(error);
 		} else {
-			stop();
-			editor_->change_song(target);
-			editor_->reset_view();
+			show_imported_song(target);
 			std::string text = info.songs == 1 ? "Imported song " + std::to_string(target + 1) + "."
 			                                   : "Imported songs " + std::to_string(target + 1) + " to " +
 			                                         std::to_string(target + info.songs) + ".";
@@ -454,10 +448,17 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			message("Can't open " + path);
 			break;
 		}
-		if (!import_midi(data, *module_, editor_->song_cur, &error)) message(error);
+	{
+		const int target = import_song_slot();
+		if (target < 0) break;
+		// on an error it keeps what was imported so far, shown all the same
+		if (!import_midi(data, *module_, target, &error)) message(error);
+		else message("Imported song " + std::to_string(target + 1) + ".");
+		show_imported_song(target);
 		editor_->reset_undo();
 		compiler_.compile_all_songs(*module_);
 		break;
+	}
 
 	case FileDialog::IMPORT_FTM:
 		if (!read_file(path, data)) {
@@ -479,6 +480,22 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 
 	mark_dirty();
 	update_title();
+}
+
+int App::import_song_slot()
+{
+	const int slot = song_append_slot(*module_);
+	if (slot < MAX_SONGS) return slot;
+	message("There is no free song slot after the last song in use.");
+	return -1;
+}
+
+void App::show_imported_song(int slot)
+{
+	if (!song_used(module_->songs[slot])) return;
+	stop();
+	editor_->change_song(slot);
+	editor_->reset_view();
 }
 
 void App::run_pending()

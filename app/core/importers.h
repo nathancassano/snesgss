@@ -44,14 +44,14 @@ struct XmImportInfo {
 bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples,
                std::string* message = nullptr, XmImportInfo* info = nullptr);
 
-// File > Import MIDI into song_cur (MImportMidiClick). The song is cleared
-// first; on an error after that it keeps what was imported so far, as the
-// original did.
+// File > Import MIDI into song_cur (MImportMidiClick); the app passes
+// song_append_slot(). The song is cleared first; on an error after that it
+// keeps what was imported so far, as the original did.
 bool import_midi(const std::string& data, Module& m, int song_cur, std::string* error = nullptr);
 
 // File > Import FamiTracker text export, sub song number subsong (1-based),
-// into song_cur (MImportFamiTrackerClick). The song's name and effect flag
-// are kept; on failure the song is unchanged.
+// into song_cur (MImportFamiTrackerClick); the app passes song_append_slot().
+// The song's name and effect flag are kept; on failure the song is unchanged.
 bool import_famitracker_text(const std::string& data, int subsong, Module& m, int song_cur, std::string* error = nullptr);
 
 // File > Import SPC bank (.bnk) into the instrument slots (MImportSPCBankClick).
