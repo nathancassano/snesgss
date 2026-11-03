@@ -358,11 +358,20 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			message("Can't open " + path);
 			break;
 		}
-		if (!import_xm(data, *module_, editor_->song_cur, kind == FileDialog::IMPORT_XM_EFFECTS, &error) || !error.empty())
+	{
+		int filled = 0;
+		if (!import_xm(data, *module_, editor_->song_cur, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &filled) ||
+		    !error.empty()) {
 			message(error);
+		} else if (filled > 0) {
+			samples_changed();
+			message("Imported " + std::to_string(filled) + " instrument" + (filled == 1 ? "" : "s") +
+			        " from the XM, into the slots of the same numbers.");
+		}
 		editor_->reset_undo();
 		compiler_.compile_all_songs(*module_);
 		break;
+	}
 
 	case FileDialog::IMPORT_MIDI:
 		if (!read_file(path, data)) {
@@ -465,9 +474,15 @@ void App::draw_menu()
 		if (ImGui::MenuItem("Advanced transpose...")) open_transpose_dialog(false);
 		if (ImGui::MenuItem("Scale volume...")) open_transpose_dialog(true);
 		ImGui::Separator();
-		if (ImGui::BeginMenu("Import notes from XM")) {
+		if (ImGui::BeginMenu("Import from XM")) {
 			if (ImGui::MenuItem("One song for all patterns...")) show_file_dialog(FileDialog::IMPORT_XM_SONG);
 			if (ImGui::MenuItem("Each pattern as a separate song...")) show_file_dialog(FileDialog::IMPORT_XM_EFFECTS);
+			ImGui::Separator();
+			ImGui::MenuItem("Include samples", nullptr, &xm_samples_);
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+				ImGui::SetTooltip("Import each XM instrument's sample into the instrument slot of the same number,\n"
+				                  "retuned to play in tune. Untick for notes only (two octaves up, for samples\n"
+				                  "prepared the SNES GSS way).");
 			ImGui::EndMenu();
 		}
 		if (ImGui::MenuItem("Import notes from MIDI...")) show_file_dialog(FileDialog::IMPORT_MIDI);

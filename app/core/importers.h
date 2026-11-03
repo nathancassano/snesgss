@@ -23,7 +23,14 @@ std::string export_source_wav(const Instrument& ins);
 // starting at song_cur, as sound effects (Import XM > Sound effects). See
 // ImportXM. On failure message holds the status text the original showed
 // and no song is changed.
-bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, std::string* message = nullptr);
+//
+// With samples, each XM instrument's sample is also imported into the
+// instrument slot of the same number (the one its keymap plays for C-4),
+// retuned so the XM's C-4 plays on the editor's C-4, and the notes keep their
+// written octave. Without, notes go two octaves up, as in the original, for
+// samples prepared the SNES GSS way. *instruments_filled counts the slots set.
+bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples,
+               std::string* message = nullptr, int* instruments_filled = nullptr);
 
 // File > Import MIDI into song_cur (MImportMidiClick). The song is cleared
 // first; on an error after that it keeps what was imported so far, as the

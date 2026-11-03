@@ -132,6 +132,7 @@ private:
 	Tab tab_request_ = TAB_SONG;
 	bool tab_requested_ = true;
 	bool quit_ = false;
+	bool xm_samples_ = true;  // Import from XM also brings in the samples
 
 	// memory statistics, recompiled shortly after the last change
 	void mark_dirty();

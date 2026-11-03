@@ -13,7 +13,10 @@
 // instrument import, re-encode the BRR; after a song import, recompile.
 #include "importers.h"
 
+#include "brr.h"
+
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -356,11 +359,151 @@ std::string export_source_wav(const Instrument& ins)
 }
 
 // ---------------------------------------------------------------------------
+// XM samples (not in the original): each XM instrument's sample, retuned so
+// the XM's C-4 plays on the editor's C-4.
+
+// The driver plays editor C-4 at 32000 Hz x 0x042c / 4096 (notePeriodTable
+// in snes/spc700.asm); FastTracker 2 plays C-4 at 8363 Hz before a sample's
+// relative note and finetune.
+constexpr double DRIVER_C4_HZ = 32000.0 * 0x042c / 4096.0;  // 8343.75
+constexpr double XM_C4_HZ = 8363.0;
+
+struct XmSample {
+	int slot;  // instrument slot, 0-based
+	Instrument ins;
+};
+
+// Reads the instruments that follow the patterns. pp is the offset of the
+// first instrument. Returns false (with *message set) on a malformed file.
+bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, std::string* message)
+{
+	const u8* xm = in.p;
+	const char* truncated = "Module is truncated";
+	const int instruments = rd_word_lh(&xm[60 + 12]);
+
+	for (int k = 0; k < instruments && k < MAX_INSTRUMENTS; ++k) {
+		if (!in.has(pp, 29)) return fail(message, truncated);
+		const long long header_size = (unsigned)rd_dword_lh(&xm[pp]);
+		const std::string ins_name = trim(c_string(in, pp + 4, 22));
+		const int count = rd_word_lh(&xm[pp + 27]);
+		if (header_size < 29) return fail(message, "Module has a malformed instrument");
+
+		if (count == 0) {  // no samples: the slot is left as it is
+			pp += header_size;
+			continue;
+		}
+
+		if (!in.has(pp, 33 + 96)) return fail(message, truncated);
+		const long long sample_header_size = (unsigned)rd_dword_lh(&xm[pp + 29]);
+		const int keymap_c4 = xm[pp + 33 + 48];  // the sample the keymap plays for C-4
+		if (sample_header_size < 40) return fail(message, "Module has a malformed sample");
+
+		const long long headers = pp + header_size;
+		long long data = headers + (long long)count * sample_header_size;
+		const int pick = keymap_c4 < count ? keymap_c4 : 0;
+
+		Instrument ins;
+		bool have = false;
+
+		for (int j = 0; j < count; ++j) {
+			const long long h = headers + (long long)j * sample_header_size;
+			if (!in.has(h, 40)) return fail(message, truncated);
+
+			const long long bytes = (unsigned)rd_dword_lh(&xm[h]);
+			long long loop_start = (unsigned)rd_dword_lh(&xm[h + 4]);
+			long long loop_len = (unsigned)rd_dword_lh(&xm[h + 8]);
+			const int volume = xm[h + 12];
+			const int finetune = (signed char)xm[h + 13];
+			const int type = xm[h + 14];
+			const int relnote = (signed char)xm[h + 16];
+			const bool wide = (type & 0x10) != 0;
+
+			if (!in.has(data, bytes)) return fail(message, truncated);
+
+			if (j == pick && bytes > 0) {
+				// delta decoding
+				const long long frames = wide ? bytes / 2 : bytes;
+				if (frames > 16 * 1024 * 1024) return fail(message, "Module has a sample that is too long");
+				std::vector<int16_t> pcm((size_t)frames);
+				int acc = 0;
+				for (long long i = 0; i < frames; ++i) {
+					if (wide) {
+						acc = (int16_t)(acc + (int16_t)rd_word_lh(&xm[data + i * 2]));
+						pcm[(size_t)i] = (int16_t)acc;
+					} else {
+						acc = (int8_t)(acc + (int8_t)xm[data + i]);
+						pcm[(size_t)i] = (int16_t)(acc * 256);
+					}
+				}
+
+				if (wide) {
+					loop_start /= 2;
+					loop_len /= 2;
+				}
+				int loop_type = type & 3;
+				if (loop_len <= 0 || loop_start >= frames) loop_type = 0;
+				if (loop_type && loop_start + loop_len > frames) loop_len = frames - loop_start;
+
+				int ls = 0, le = 0;
+				if (loop_type == 1) {  // forward: the data after the loop never plays
+					pcm.resize((size_t)(loop_start + loop_len));
+					ls = (int)loop_start;
+					le = (int)(loop_start + loop_len - 1);
+				} else if (loop_type == 2) {  // ping-pong: unroll into a forward loop
+					pcm.resize((size_t)(loop_start + loop_len));
+					for (long long i = loop_start + loop_len - 2; i > loop_start; --i) pcm.push_back(pcm[(size_t)i]);
+					ls = (int)loop_start;
+					le = (int)pcm.size() - 1;
+				}
+
+				// retune: the XM's C-4 rate becomes the driver's C-4 rate
+				const double rate = XM_C4_HZ * std::pow(2.0, (relnote + finetune / 128.0) / 12.0);
+				const double ratio = DRIVER_C4_HZ / rate;
+				if (std::fabs(ratio - 1.0) > 0.001 && pcm.size() > 1) {
+					const int len = (int)std::lround(pcm.size() * ratio);
+					pcm = BrrEncoder::resample(pcm, len > 1 ? len : 1, 'b');
+					if (loop_type) {
+						ls = (int)std::lround(ls * ratio);
+						le = (int)std::lround((le + 1) * ratio) - 1;
+						if (le >= (int)pcm.size()) le = (int)pcm.size() - 1;
+						if (ls > le) ls = le;
+					}
+				}
+
+				const int len = (int)pcm.size();
+				ins.source = pcm;
+				if (ins.source.size() < 16) ins.source.resize(16, 0);  // the model's minimum
+				ins.source_length = len;
+				ins.length = len;
+				ins.source_rate = (int)std::lround(DRIVER_C4_HZ);
+				ins.loop_enable = loop_type != 0;
+				ins.loop_start = loop_type ? ls : 0;
+				ins.loop_end = loop_type ? le : len - 1;
+				ins.wav_loop_start = loop_type ? ls : -1;  // so "Loop from WAV" restores it
+				ins.wav_loop_end = loop_type ? le : -1;
+				ins.source_volume = (volume > 64 ? 64 : volume) * 2;  // 64 is full volume, 128 unity
+				const std::string sample_name = trim(c_string(in, h + 18, 22));
+				ins.name = !ins_name.empty() ? ins_name : !sample_name.empty() ? sample_name : "xm " + std::to_string(k + 1);
+				have = true;
+			}
+
+			data += bytes;
+		}
+
+		if (have) out.push_back({k, std::move(ins)});
+		pp = data;
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
 // ImportXM, called by MImportXMSongClick (song=true) and
 // MImportXMSoundEffectsClick (song=false).
 
-bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, std::string* message)
+bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples, std::string* message,
+               int* instruments_filled)
 {
+	if (instruments_filled) *instruments_filled = 0;
 	const Bytes in(data);
 	const u8* xm = in.p;
 	const long long size = in.size;
@@ -491,7 +634,11 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 						f.note = 1;
 					} else {
 						if (note > 0 && note < 97) {
-							note = note - 1 + 24 + 2;
+							// Without samples, notes go two octaves up, for samples
+							// prepared the SNES GSS way (32 kHz, B +21 cents). With
+							// the XM's own samples, retuned to the driver's C-4,
+							// they stay at their written octave.
+							note = note - 1 + (samples ? 0 : 24) + 2;
 
 							if (note < 2) note = 2;
 							if (note >= 2 + 12 * 8) note = 2 + 12 * 8 - 1;
@@ -540,8 +687,22 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 		s->length = dst_row;
 	}
 
+	// the samples, after all the patterns
+	std::vector<XmSample> imported;
+	if (samples) {
+		long long pp = 60 + (long long)header_size;
+		const int patterns = rd_word_lh(&xm[60 + 10]);
+		for (int ptn = 0; ptn < patterns; ++ptn) {
+			if (!in.has(pp, 9)) return fail(message, truncated);
+			pp += (long long)(unsigned)rd_dword_lh(&xm[pp]) + rd_word_lh(&xm[pp + 7]);
+		}
+		if (!read_xm_samples(in, pp, imported, message)) return false;
+	}
+
 	// Each song was built from a cleared one (SongClear() in the original).
 	for (size_t i = 0; i < out.size(); ++i) m.songs[song_cur + (int)i] = std::move(out[i]);
+	for (XmSample& x : imported) m.instruments[x.slot] = std::move(x.ins);
+	if (instruments_filled) *instruments_filled = (int)imported.size();
 
 	return ok(message);
 }

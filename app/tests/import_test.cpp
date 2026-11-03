@@ -2,6 +2,7 @@
 // out by hand from the original handlers in src/UnitMain.cpp.
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -362,7 +363,7 @@ static void test_xm_song()
 	m.songs[2].effect = true;
 
 	std::string msg = "stale";
-	CHECK(import_xm(make_xm(false), m, 2, false, &msg));
+	CHECK(import_xm(make_xm(false), m, 2, false, false, &msg));
 	CHECK_STR(msg, "");
 
 	const Song& s = m.songs[2];
@@ -399,7 +400,7 @@ static void test_xm_effects()
 	Module m;
 	m.songs[96].name = "untouched";
 
-	CHECK(import_xm(make_xm(true), m, 97, true));
+	CHECK(import_xm(make_xm(true), m, 97, true, false));
 
 	CHECK_STR(m.songs[96].name, "untouched");
 
@@ -425,6 +426,131 @@ static void test_xm_effects()
 	// The third order would go to song 99, which does not exist.
 }
 
+// make_xm() plus three instruments: 1 "Sine" (8-bit, forward loop, finetune
+// -5 so it needs no retune), 2 with no samples, 3 "Bass" (two samples, the
+// keymap picks the second: 16-bit, ping-pong loop, relative note +12).
+static const int8_t SINE[64] = {0, 12, 23, 33, 40, 45, 47, 45, 40, 33, 23, 12, 0, -12, -23, -33, -40, -45, -47, -45, -40, -33,
+                                -23, -12, 0, 12, 23, 33, 40, 45, 47, 45, 40, 33, 23, 12, 0, -12, -23, -33, -40, -45, -47, -45,
+                                -40, -33, -23, -12, 0, 12, 23, 33, 40, 45, 47, 45, 40, 33, 23, 12, 0, -12, -23, -33};
+
+static std::string make_xm_with_samples()
+{
+	std::string x = make_xm(false);
+	x[60 + 12] = 3;  // instruments
+
+	auto instrument = [&](const char* name, int samples, int keymap_c4) {
+		std::string h(samples ? 263 : 29, '\0');
+		const uint32_t size = (uint32_t)h.size();
+		std::memcpy(&h[0], &size, 4);
+		std::memcpy(&h[4], name, std::strlen(name));
+		h[27] = (char)samples;
+		if (samples) {
+			h[29] = 40;  // sample header size
+			h[33 + 48] = (char)keymap_c4;
+		}
+		x += h;
+	};
+	auto sample = [&](uint32_t bytes, uint32_t loop_start, uint32_t loop_len, int vol, int finetune, int type, int relnote,
+	                  const char* name) {
+		std::string h(40, '\0');
+		std::memcpy(&h[0], &bytes, 4);
+		std::memcpy(&h[4], &loop_start, 4);
+		std::memcpy(&h[8], &loop_len, 4);
+		h[12] = (char)vol;
+		h[13] = (char)finetune;
+		h[14] = (char)type;
+		h[16] = (char)relnote;
+		std::memcpy(&h[18], name, std::strlen(name));
+		x += h;
+	};
+
+	instrument("Sine", 1, 0);
+	sample(64, 16, 32, 64, -5, 1, 0, "sine smp");
+	int8_t prev = 0;
+	for (int8_t v : SINE) {  // delta encoded
+		x += (char)(int8_t)(v - prev);
+		prev = v;
+	}
+
+	instrument("", 0, 0);
+
+	instrument("Bass", 2, 1);
+	sample(10, 0, 0, 64, 0, 0, 0, "unused");
+	sample(200, 40, 80, 32, 0, 0x10 | 2, 12, "bass smp");
+	x += std::string(10, '\x01');
+	int16_t prev16 = 0;
+	for (int i = 0; i < 100; ++i) {
+		const int16_t v = (int16_t)(i * 300 - 15000);
+		const int16_t d = (int16_t)(v - prev16);
+		x += (char)(d & 255);
+		x += (char)((d >> 8) & 255);
+		prev16 = v;
+	}
+	return x;
+}
+
+static void test_xm_samples()
+{
+	Module m;
+	m.instruments[1].name = "keep";
+	std::string msg;
+	int filled = -1;
+	CHECK(import_xm(make_xm_with_samples(), m, 0, false, true, &msg, &filled));
+	CHECK_STR(msg, "");
+	CHECK_EQ(filled, 2);
+
+	// 1: forward loop, data after the loop dropped, no retune needed
+	const Instrument& sine = m.instruments[0];
+	CHECK_STR(sine.name, "Sine");
+	CHECK_EQ(sine.source_length, 48);
+	CHECK_EQ(sine.length, 48);
+	CHECK(sine.loop_enable);
+	CHECK_EQ(sine.loop_start, 16);
+	CHECK_EQ(sine.loop_end, 47);
+	CHECK_EQ(sine.wav_loop_start, 16);
+	CHECK_EQ(sine.source_volume, 128);
+	CHECK_EQ(sine.source_rate, 8344);
+	bool exact = true;
+	for (int i = 0; i < 48; ++i) exact = exact && sine.source[i] == SINE[i] * 256;
+	CHECK(exact);
+
+	// 2: no samples, slot left alone
+	CHECK_STR(m.instruments[1].name, "keep");
+	CHECK(!m.instruments[1].has_source());
+
+	// 3: the keymap's sample; ping-pong unrolled (60 + 38 = 98 frames), then an
+	// octave down to the driver's C-4: 98 x 8343.75/16726 rounds to 49
+	const Instrument& bass = m.instruments[2];
+	CHECK_STR(bass.name, "Bass");
+	CHECK_EQ(bass.source_length, 49);
+	CHECK(bass.loop_enable);
+	CHECK_EQ(bass.loop_start, 10);
+	CHECK_EQ(bass.loop_end, 48);
+	CHECK_EQ(bass.source_volume, 64);
+
+	// with samples, notes keep their written octave: XM C-4 is editor C-4
+	CHECK_EQ(m.songs[0].row(0).chn[0].note, 50);
+	Module legacy;
+	CHECK(import_xm(make_xm_with_samples(), legacy, 0, false, false));
+	CHECK_EQ(legacy.songs[0].row(0).chn[0].note, 74);  // notes only: two octaves up
+	CHECK(!legacy.instruments[0].has_source());
+
+	// a file cut anywhere in the sample data changes nothing
+	const std::string full = make_xm_with_samples();
+	const size_t samples_start = make_xm(false).size();
+	for (size_t n = samples_start; n < full.size(); ++n) {
+		Module t;
+		t.songs[0].name = "keep";
+		t.instruments[0].name = "keep";
+		if (import_xm(full.substr(0, n), t, 0, false, true, &msg)) {
+			CHECK(false);
+			break;
+		}
+		CHECK_STR(t.songs[0].name, "keep");
+		CHECK_STR(t.instruments[0].name, "keep");
+	}
+}
+
 static void test_xm_errors()
 {
 	const std::string xm = make_xm(false);
@@ -433,22 +559,22 @@ static void test_xm_errors()
 	for (size_t n = 0; n < xm.size(); ++n) {
 		Module m;
 		m.songs[0].name = "keep";
-		CHECK(!import_xm(xm.substr(0, n), m, 0, false, &msg));
+		CHECK(!import_xm(xm.substr(0, n), m, 0, false, false, &msg));
 		CHECK(!msg.empty());
 		CHECK_STR(m.songs[0].name, "keep");
 		CHECK(!m.songs[0].allocated());
 	}
 
 	Module m;
-	CHECK(!import_xm("Extended Module", m, 0, false, &msg));
+	CHECK(!import_xm("Extended Module", m, 0, false, false, &msg));
 	CHECK_STR(msg, "Not a module");
 
 	std::string no_orders = xm;
 	no_orders[64] = 0;
-	CHECK(!import_xm(no_orders, m, 0, false, &msg));
+	CHECK(!import_xm(no_orders, m, 0, false, false, &msg));
 	CHECK_STR(msg, "Module should have at least one order position");
 
-	CHECK(!import_xm(xm, m, MAX_SONGS, false, &msg));
+	CHECK(!import_xm(xm, m, MAX_SONGS, false, false, &msg));
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +982,7 @@ int main()
 	test_wav_round_trip();
 	test_xm_song();
 	test_xm_effects();
+	test_xm_samples();
 	test_xm_errors();
 	test_midi_format0();
 	test_midi_format1();
