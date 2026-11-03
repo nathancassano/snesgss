@@ -145,6 +145,35 @@ void App::delete_song_at(int i)
 	});
 }
 
+void App::clear_instrument_at(int i)
+{
+	char text[160];
+	std::snprintf(text, sizeof(text), "Clear instrument %02d \"%s\"? Its sample and settings will be lost.", i + 1,
+	              module_->instruments[i].name.c_str());
+	confirm(text, [this, i] {
+		stop();
+		clear_instrument(i);
+	});
+}
+
+void App::delete_instrument_at(int i)
+{
+	const int uses = instrument_uses(*module_, i);
+	char text[320];
+	int n = std::snprintf(text, sizeof(text), "Delete instrument %02d \"%s\"? The instruments after it move up one place.",
+	                      i + 1, module_->instruments[i].name.c_str());
+	if (uses > 0 && n > 0 && n < (int)sizeof(text))
+		std::snprintf(text + n, sizeof(text) - n, "\n%d note%s using it will lose their instrument number.", uses,
+		              uses == 1 ? "" : "s");
+	confirm(text, [this, i] {
+		stop();
+		delete_instrument(*module_, i);
+		if (editor_->ins_cur > i) --editor_->ins_cur;  // the selected instrument keeps its data, one slot up
+		editor_->reset_undo();  // the undo copy still has the old numbers
+		samples_changed();
+	});
+}
+
 void App::draw_transport()
 {
 	SongEditor& ed = *editor_;
@@ -334,6 +363,15 @@ void App::draw_sidebar()
 			const float share = (float)brr_size_estimate(ins, false) / (float)total;
 			dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * share, y + 3 * s), theme::AMBER, 2 * s);
 		}
+		// right click: Clear or Delete
+		if (!is_free && ImGui::BeginPopupContextItem()) {
+			ImGui::TextDisabled("%02d  %s", i + 1, ins.name.c_str());
+			ImGui::Separator();
+			if (ImGui::MenuItem("Clear")) clear_instrument_at(i);
+			if (ImGui::MenuItem("Delete")) delete_instrument_at(i);
+			ImGui::EndPopup();
+		}
+
 		// drag an instrument onto another slot to move it there
 		if (has && ImGui::BeginDragDropSource()) {
 			ImGui::SetDragDropPayload("GSS_INSTRUMENT", &i, sizeof(i));

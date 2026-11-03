@@ -27,4 +27,12 @@ bool effect_channel_check(const Song& s, std::string* error = nullptr);
 void swap_instruments(Module& m, int a, int b);
 void move_instrument(Module& m, int from, int to);  // the slots in between shift
 
+// How many notes, in every song, use instrument slot.
+int instrument_uses(const Module& m, int slot);
+
+// Removes instrument slot: the slots after it move up one and every note is
+// renumbered to match; notes that used the removed instrument lose their
+// instrument number. The last slot becomes empty.
+void delete_instrument(Module& m, int slot);
+
 }  // namespace gss

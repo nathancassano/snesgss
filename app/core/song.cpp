@@ -204,4 +204,31 @@ void move_instrument(Module& m, int from, int to)
 	renumber_instruments(m, map);
 }
 
+int instrument_uses(const Module& m, int slot)
+{
+	int count = 0;
+	for (const Song& s : m.songs) {
+		if (!s.allocated()) continue;
+		for (int r = 0; r < MAX_ROWS; ++r)
+			for (const NoteField& n : s.row(r).chn)
+				if (n.instrument == slot + 1) ++count;
+	}
+	return count;
+}
+
+void delete_instrument(Module& m, int slot)
+{
+	if (slot < 0 || slot >= MAX_INSTRUMENTS) return;
+
+	Instrument* ins = m.instruments;
+	std::rotate(ins + slot, ins + slot + 1, ins + MAX_INSTRUMENTS);
+	ins[MAX_INSTRUMENTS - 1] = Instrument();
+
+	uint8_t map[256];
+	identity(map);
+	map[slot + 1] = 0;  // the removed instrument
+	for (int n = slot + 2; n <= MAX_INSTRUMENTS; ++n) map[n] = (uint8_t)(n - 1);
+	renumber_instruments(m, map);
+}
+
 }  // namespace gss

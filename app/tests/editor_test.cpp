@@ -134,8 +134,47 @@ static void test_delete_song()
 	CHECK(m->songs[MAX_SONGS - 1].name == "untitled" && song_is_empty(m->songs[MAX_SONGS - 1]));
 }
 
+static void test_delete_instrument(const char* project)
+{
+	auto m = std::make_unique<Module>();
+	CHECK(load_module(project, *m));
+
+	// every note's instrument name before, "" for none
+	auto names = [](const Module& mod) {
+		std::vector<std::string> out;
+		for (const Song& s : mod.songs) {
+			if (!s.allocated()) continue;
+			for (int r = 0; r < MAX_ROWS; ++r)
+				for (const NoteField& n : s.row(r).chn)
+					out.push_back(n.instrument >= 1 && n.instrument <= MAX_INSTRUMENTS ? mod.instruments[n.instrument - 1].name : "");
+		}
+		return out;
+	};
+
+	const std::string snare = m->instruments[1].name;
+	const int uses = instrument_uses(*m, 1);
+	CHECK(uses > 0);
+	const auto before = names(*m);
+
+	delete_instrument(*m, 1);
+	const auto after = names(*m);
+	CHECK(before.size() == after.size());
+	int cleared = 0;
+	for (size_t k = 0; k < before.size() && k < after.size(); ++k) {
+		if (before[k] == snare) {
+			CHECK(after[k].empty());  // lost its instrument number
+			++cleared;
+		} else {
+			CHECK(after[k] == before[k]);  // still the same instrument
+		}
+	}
+	CHECK(cleared == uses);
+	CHECK(!m->instruments[MAX_INSTRUMENTS - 1].has_source());
+}
+
 int main(int argc, char** argv)
 {
+	if (argc > 1) test_delete_instrument(argv[1]);
 	test_delete_song();
 	test_sound_effect_channels();
 	if (argc > 1) test_instrument_moves(argv[1]);

@@ -100,9 +100,11 @@ private:
 	void move_instrument(int from, int to);
 	void cleanup_instruments();
 
-	// --- song operations (workspace.cpp), both ask first ---
+	// --- song and instrument operations (workspace.cpp), all ask first ---
 	void clear_song_at(int i);
 	void delete_song_at(int i);
+	void clear_instrument_at(int i);
+	void delete_instrument_at(int i);
 
 	SDL_Window* window_ = nullptr;
 	SDL_Renderer* renderer_ = nullptr;
