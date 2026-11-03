@@ -359,14 +359,30 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			break;
 		}
 	{
-		int filled = 0;
-		if (!import_xm(data, *module_, editor_->song_cur, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &filled) ||
+		XmImportInfo info;
+		if (!import_xm(data, *module_, editor_->song_cur, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info) ||
 		    !error.empty()) {
 			message(error);
-		} else if (filled > 0) {
-			samples_changed();
-			message("Imported " + std::to_string(filled) + " instrument" + (filled == 1 ? "" : "s") +
-			        " from the XM, into the slots of the same numbers.");
+		} else {
+			std::string text;
+			if (info.instruments_filled > 0) {
+				samples_changed();
+				const int n = info.instruments_filled;
+				text = "Imported " + std::to_string(n) + " instrument" + (n == 1 ? "" : "s") +
+				       " from the XM, into the slots of the same numbers.";
+			}
+			if (!info.not_converted.empty()) {  // one per line: "arpeggio (12), tremolo (3)"
+				if (!text.empty()) text += "\n\n";
+				text += "Not converted, the SNES driver has no equivalent:";
+				size_t a = 0;
+				while (a < info.not_converted.size()) {
+					size_t b = info.not_converted.find(", ", a);
+					if (b == std::string::npos) b = info.not_converted.size();
+					text += "\n  " + info.not_converted.substr(a, b - a);
+					a = b + 2;
+				}
+			}
+			if (!text.empty()) message(text);
 		}
 		editor_->reset_undo();
 		compiler_.compile_all_songs(*module_);

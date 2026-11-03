@@ -28,11 +28,18 @@ std::string export_source_wav(const Instrument& ins);
 // instrument slot of the same number (the one its keymap plays for C-4),
 // retuned so the XM's C-4 plays on the editor's C-4, and the notes keep their
 // written octave. Without, notes go two octaves up, as in the original, for
-// samples prepared the SNES GSS way. *instruments_filled counts the slots set.
+// samples prepared the SNES GSS way.
 // Row speeds follow the XM's ticks per row and BPM (header and Fxx), rounded
-// to the driver's 1/160 s steps.
+// to the driver's 1/160 s steps. Volumes, pan, pitch slides, portamento and
+// vibrato convert into the editor's volumes and effects, the order list is
+// followed through Bxx/Dxx (a jump back is the loop point), and what has no
+// equivalent is listed in info->not_converted.
+struct XmImportInfo {
+	int instruments_filled = 0;  // slots set from the XM's samples
+	std::string not_converted;   // what the driver can't play, e.g. "arpeggio (12), tremolo (3)"
+};
 bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples,
-               std::string* message = nullptr, int* instruments_filled = nullptr);
+               std::string* message = nullptr, XmImportInfo* info = nullptr);
 
 // File > Import MIDI into song_cur (MImportMidiClick). The song is cleared
 // first; on an error after that it keeps what was imported so far, as the

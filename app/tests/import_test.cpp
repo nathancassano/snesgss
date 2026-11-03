@@ -1,5 +1,6 @@
 // Importer tests on synthetic files built in code. Expected values are worked
 // out by hand from the original handlers in src/UnitMain.cpp.
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -382,13 +383,13 @@ static void test_xm_song()
 	CHECK_EQ(s.row(0).speed, 10);  // 19 from tempo 6, then F03: 3 ticks of 20 ms = 9.6/160 s
 	CHECK_EQ(s.row(0).chn[0].note, 74);
 	CHECK_EQ(s.row(0).chn[0].instrument, 1);
-	CHECK_EQ(s.row(0).chn[0].volume, 99);  // (int)(64*1.547f) = 99
+	CHECK_EQ(s.row(0).chn[0].volume, 74);  // volume column 0x40 is 48 of 64
 	CHECK_EQ(s.row(0).chn[1].note, 1);
 	CHECK_EQ(s.row(0).chn[1].volume, 255);
 	CHECK_EQ(s.row(1).chn[1].instrument, 5);
 	CHECK_EQ(s.row(1).chn[0].note, 0);
 	CHECK_EQ(s.row(2).chn[0].note, 97);  // 96+25 clamped
-	CHECK_EQ(s.row(2).chn[1].volume, 24);  // LEGACY BUG: raw 0x10*1.547
+	CHECK_EQ(s.row(2).chn[1].volume, 0);  // 0x10 is volume 0
 	CHECK_EQ(s.row(2).speed, 0);
 	CHECK_EQ(s.row(3).chn[0].note, 74);
 	CHECK_EQ(s.row(3).speed, 0);  // speed unchanged since row 0
@@ -455,8 +456,150 @@ static void test_xm_effects()
 	CHECK(b.row(1).marker);
 	CHECK_EQ(b.row(0).speed, 10);  // speed 3 carried over, speed_prev reset per song
 	CHECK_EQ(b.row(0).chn[0].note, 97);
-	CHECK_EQ(b.row(0).chn[1].volume, 24);
+	CHECK_EQ(b.row(0).chn[1].volume, 0);
 	// The third order would go to song 99, which does not exist.
+}
+
+// A 2-channel XM with no instruments, from unpacked cells.
+struct XmC {
+	int note = 0, ins = 0, vol = 0, fx = 0, param = 0;
+};
+using XmRows = std::vector<std::array<XmC, 2>>;
+
+static std::string make_xm_fx(const std::vector<int>& orders, const std::vector<XmRows>& patterns, int speed = 6,
+                              int bpm = 125)
+{
+	std::string x = "Extended Module: ";
+	x += std::string(20, ' ');
+	u8(x, 0x1a);
+	x += std::string(20, ' ');
+	le16(x, 0x0104);
+	le32(x, 276);
+	le16(x, (int)orders.size());
+	le16(x, 0);  // restart position
+	le16(x, 2);  // channels
+	le16(x, (int)patterns.size());
+	le16(x, 0);  // instruments
+	le16(x, 1);
+	le16(x, speed);
+	le16(x, bpm);
+	std::string order(256, '\0');
+	for (size_t i = 0; i < orders.size(); ++i) order[i] = (char)orders[i];
+	x += order;
+	for (const XmRows& p : patterns) {
+		std::string d;
+		for (const auto& row : p)
+			for (const XmC& c : row) bytes(d, {c.note, c.ins, c.vol, c.fx, c.param});
+		x += xm_pattern((int)p.size(), d);
+	}
+	return x;
+}
+
+static Song import_fx(const XmRows& rows, XmImportInfo* info = nullptr)
+{
+	static Module m;
+	m = Module{};
+	CHECK(import_xm(make_xm_fx({0}, {rows}), m, 0, false, true, nullptr, info));
+	return m.songs[0];
+}
+
+static void test_xm_fx_volume()
+{
+	// speed 6: slides run 5 ticks a row; volume v of 64 is v*99/64
+	const Song s = import_fx({
+		{{{49, 1, 0x30}, {49, 1, 0, 0xc, 0x20}}},        // volume column 32, C20
+		{{{0, 0, 0, 0xa, 0x04}, {0, 0, 0x62}}},           // A04: -20; column 62: -10
+		{{{0, 0, 0, 0xa, 0x00}, {0, 0, 0, 0xe, 0xa3}}},   // A00 again: 0; EA3: +3
+		{{{0, 1}, {0, 0, 0, 0x10, 0x20}}},                // instrument: back to 64; G20: half
+		{{{0, 0, 0, 0xe, 0xc0}, {0, 0, 0, 0xe, 0xc2}}},   // EC0: silent now; EC2: from the next row
+		{{{}, {}}},
+	});
+	CHECK_EQ(s.row(0).chn[0].volume, 50);
+	CHECK_EQ(s.row(0).chn[1].volume, 50);
+	CHECK_EQ(s.row(1).chn[0].volume, 19);  // 12
+	CHECK_EQ(s.row(1).chn[1].volume, 34);  // 22
+	CHECK_EQ(s.row(2).chn[0].volume, 0);
+	CHECK_EQ(s.row(2).chn[1].volume, 39);  // 25
+	CHECK_EQ(s.row(3).chn[0].volume, 50);  // 64 at half global volume
+	CHECK_EQ(s.row(3).chn[1].volume, 19);  // 25 at half
+	CHECK_EQ(s.row(4).chn[0].volume, 0);
+	CHECK_EQ(s.row(4).chn[1].volume, 255);  // unchanged
+	CHECK_EQ(s.row(5).chn[1].volume, 0);
+	CHECK_EQ(s.row(5).chn[0].volume, 255);
+}
+
+static void test_xm_fx_pitch()
+{
+	// C-4 at speed 6, 125 BPM: a row is 19 driver ticks, 1068 pitch units
+	const Song s = import_fx({
+		{{{49, 1, 0, 0x1, 0x08}, {49, 1, 0, 0x4, 0x48}}},  // 108: up 2.5 semitones a row; 448
+		{{{0, 0, 0, 0x1, 0x00}, {0, 0, 0, 0x4, 0x00}}},    // the same again, from higher up; 400
+		{{{}, {}}},                                         // the slide and vibrato stop
+		{{{0, 0, 0, 0x2, 0x04}, {49, 0, 0xb4}}},           // 204: down 1.25 semitones; column V4
+		{{{}, {}}},
+		{{{49, 1}, {}}},
+		{{{53, 0, 0, 0x3, 0x10}, {}}},                     // 310 to E-4
+		{{{56, 0, 0, 0x3, 0x00}, {}}},                     // 300 on to G-4: rate kept
+		{{{49, 1}, {}}},                                    // a plain note: portamento off
+	});
+	auto fx = [&](int row, int chn) { return std::string(1, (char)s.row(row).chn[chn].effect) + std::to_string(s.row(row).chn[chn].value); };
+	CHECK_STR(fx(0, 0), "U9");   // 1068 x (2^(2.5/12) - 1) / 19 = 8.7
+	CHECK_STR(fx(1, 0), "U10");  // from 1234 units
+	CHECK_STR(fx(2, 0), "U0");
+	CHECK_STR(fx(3, 0), "D5");   // from 1425 units: 5.2
+	CHECK_STR(fx(4, 0), "D0");
+	CHECK_STR(fx(6, 0), "P19");  // 5 semitones a row from C-4: 18.8
+	CHECK_EQ(s.row(6).chn[0].note, 54);
+	CHECK_EQ(s.row(7).chn[0].effect, 0);
+	CHECK_STR(fx(8, 0), "P0");
+
+	// vibrato: speed 4 is 2.6 Hz, the driver's 3; depth 8 is a semitone, 8
+	CHECK_STR(fx(0, 1), "V38");
+	CHECK_EQ(s.row(1).chn[1].effect, 0);  // unchanged
+	CHECK_STR(fx(2, 1), "V0");
+	CHECK_STR(fx(3, 1), "V34");
+}
+
+static void test_xm_fx_other()
+{
+	XmImportInfo info;
+	const Song s = import_fx({
+		{{{49, 1, 0, 0x8, 0x00}, {49, 1, 0xc4}}},      // 800 hard left; column P4
+		{{{0, 0, 0, 0x8, 0xff}, {0, 2}}},              // 8FF; an instrument resets the pan
+		{{{0, 0, 0, 0x14, 0x00}, {0, 0, 0, 0xe, 0xe2}}},  // K00 key off; EE2: the row lasts 3
+		{{{0, 0, 0, 0x0, 0x37}, {0, 0, 0, 0x7, 0x44}}},   // arpeggio, tremolo: no equivalent
+		{{{0, 0, 0, 0x7, 0x44}, {}}},
+		{{{0, 0, 0xd2}, {0, 0, 0, 0x19, 0x40}}},     // column L2: left 10 a row; P40: right 20
+	}, &info);
+	auto fx = [&](int row, int chn) { return std::string(1, (char)s.row(row).chn[chn].effect) + std::to_string(s.row(row).chn[chn].value); };
+	CHECK_STR(fx(0, 0), "S0");
+	CHECK_STR(fx(0, 1), "S25");
+	CHECK_STR(fx(1, 0), "S99");
+	CHECK_STR(fx(1, 1), "S50");
+	CHECK_EQ(s.row(2).chn[0].note, 1);
+	CHECK_EQ(s.row(2).speed, 58);  // 19.2 x 3
+	CHECK_EQ(s.row(3).speed, 19);
+	CHECK_STR(fx(5, 0), "S96");  // 245 of 255
+	CHECK_STR(fx(5, 1), "S58");  // 148
+	CHECK_STR(info.not_converted, "tremolo (2), arpeggio (1)");
+}
+
+static void test_xm_fx_flow()
+{
+	// order 0 breaks (D02) into order 1 at row 2; order 1 jumps back to
+	// itself (B01): the song is those rows, looping at order 1
+	const XmRows p0 = {{{{49}, {}}}, {{{51}, {0, 0, 0, 0xd, 0x02}}}, {{{60}, {}}}, {{{60}, {}}}};
+	const XmRows p1 = {{{{61}, {}}}, {{{62}, {}}}, {{{63}, {}}}, {{{64}, {0, 0, 0, 0xb, 0x01}}}};
+	Module m;
+	CHECK(import_xm(make_xm_fx({0, 1}, {p0, p1}), m, 0, false, true));
+	const Song& s = m.songs[0];
+	CHECK_EQ(s.length, 4);
+	CHECK_EQ(s.loop_start, 2);
+	CHECK_EQ(s.row(0).chn[0].note, 50);
+	CHECK_EQ(s.row(1).chn[0].note, 52);
+	CHECK_EQ(s.row(2).chn[0].note, 64);
+	CHECK_EQ(s.row(3).chn[0].note, 65);
+	CHECK(s.row(2).marker);
 }
 
 // make_xm() plus three instruments: 1 "Sine" (8-bit, forward loop, finetune
@@ -527,10 +670,10 @@ static void test_xm_samples()
 	Module m;
 	m.instruments[1].name = "keep";
 	std::string msg;
-	int filled = -1;
-	CHECK(import_xm(make_xm_with_samples(), m, 0, false, true, &msg, &filled));
+	XmImportInfo info;
+	CHECK(import_xm(make_xm_with_samples(), m, 0, false, true, &msg, &info));
 	CHECK_STR(msg, "");
-	CHECK_EQ(filled, 2);
+	CHECK_EQ(info.instruments_filled, 2);
 
 	// 1: forward loop, data after the loop dropped, no retune needed
 	const Instrument& sine = m.instruments[0];
@@ -1016,6 +1159,10 @@ int main()
 	test_xm_song();
 	test_xm_effects();
 	test_xm_tempo();
+	test_xm_fx_volume();
+	test_xm_fx_pitch();
+	test_xm_fx_other();
+	test_xm_fx_flow();
 	test_xm_samples();
 	test_xm_errors();
 	test_midi_format0();

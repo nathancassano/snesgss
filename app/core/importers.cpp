@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace gss {
@@ -498,13 +499,313 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 }
 
 // ---------------------------------------------------------------------------
+// XM effects (not in the original), converted into the editor's volumes and
+// effect column.
+//
+// The driver's pitch effects work in DSP pitch units (0x1000 plays a sample
+// at 32 kHz) per 1/160 s tick, so FastTracker 2's semitone-based ones convert
+// for the note that is playing. Volume and global volume changes, slides
+// included, become row-by-row volumes, and pan slides row-by-row pans. The driver keeps a slide, portamento
+// or vibrato going until it is set to 0, where an XM effect lasts a row, and a
+// cell holds one effect: so each channel tracks what the driver was told,
+// and each row sends the most important difference (portamento on a note
+// row, a slide, portamento, vibrato, pan). One that doesn't fit waits for a
+// later row.
+
+// The driver's pitch for an editor note, fractions included: C-4 (50) is
+// notePeriodTable[48], 0x042c.
+double driver_pitch(double note) { return 0x042c * std::pow(2.0, (note - 50) / 12.0); }
+
+// Pitch units per driver tick that move from note by semis over ticks.
+double pitch_rate(double note, double semis, int ticks)
+{
+	return driver_pitch(note) * (std::pow(2.0, semis / 12.0) - 1.0) / ticks;
+}
+
+int effect_value(double v, int max)  // magnitude; a nonzero rate never rounds to 0
+{
+	return std::clamp((int)std::lround(std::fabs(v)), v != 0 ? 1 : 0, max);
+}
+
+struct XmCell {
+	int note = 0, ins = 0, vol = 0, fx = 0, param = 0;
+};
+
+struct XmDefaults {  // an instrument's, from the sample its keymap plays for C-4
+	int vol = 64, pan = 128;
+};
+
+struct XmChannel {
+	// FastTracker 2's state
+	double note = 50;    // pitch in editor semitones, slides included
+	double target = -1;  // tone portamento target
+	int vol = 64, pan = 128;
+	// effect memories (an effect with parameter 0 reuses the last)
+	int up = 0, down = 0, fine_up = 0, fine_down = 0, xfine_up = 0, xfine_down = 0;
+	int porta = 0, vib_speed = 0, vib_depth = 0, vol_slide = 0, fine_vol_up = 0, fine_vol_down = 0, pan_slide = 0;
+
+	struct Driver {  // what the driver was told; it starts channels this way
+		int slide = 0;  // signed
+		int porta = 0, porta_param = 0;
+		int vibrato = 0;  // the editor's V value
+		int pan = 50;
+		int volume = 99;
+	} sent;
+};
+
+struct XmRow {  // song-wide, for one row
+	int speed;   // FT2 ticks per row
+	int bpm;
+	int ticks;   // the row's length in driver ticks (its speed)
+	int repeat;  // 1 + pattern delay
+	int gvol;    // global volume 0..64
+};
+
+void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaults>& defaults, bool samples,
+                     XmChannel& ch, NoteField& f, std::map<std::string, int>& skipped)
+{
+	const int ticks = (r.speed - 1) * r.repeat;  // the ticks after the first, where slides happen
+	const int fx = c.fx, p = c.param, px = p >> 4, py = p & 15, v = c.vol, vx = v & 15;
+	const bool porta_row = fx == 0x3 || fx == 0x5 || v >= 0xf0;
+	auto skip = [&](const char* what) { ++skipped[what]; };
+
+	if (c.ins) {  // an instrument number resets the volume and pan
+		f.instrument = (uint8_t)c.ins;
+		const XmDefaults d = c.ins <= (int)defaults.size() ? defaults[c.ins - 1] : XmDefaults{};
+		ch.vol = samples ? 64 : d.vol;  // with samples, the volume is in the instrument
+		ch.pan = d.pan;
+	}
+
+	if (c.note == 97) {
+		f.note = 1;
+	} else if (c.note > 0 && c.note < 97) {
+		// Without samples, notes go two octaves up, for samples prepared
+		// the SNES GSS way (32 kHz, B +21 cents). With the XM's own samples,
+		// retuned to the driver's C-4, they stay at their written octave.
+		int note = c.note - 1 + (samples ? 0 : 24) + 2;
+		note = std::clamp(note, 2, 2 + 12 * 8 - 1);
+		f.note = (uint8_t)note;
+		ch.target = note;
+		if (!porta_row) ch.note = note;
+	}
+
+	bool explicit_vol = false, vibrato = false, cut = false;
+	double slide = 0;  // semitones
+	auto vol_slide = [&](int param) {
+		if (param) ch.vol_slide = param;
+		if (ch.vol_slide >> 4) ch.vol += (ch.vol_slide >> 4) * ticks;
+		else ch.vol -= (ch.vol_slide & 15) * ticks;
+	};
+
+	// volume column
+	if (v >= 0x10 && v <= 0x50) {
+		ch.vol = v - 0x10;
+		explicit_vol = true;
+	} else if (v >= 0x60 && v < 0x70) {
+		ch.vol -= vx * ticks;
+	} else if (v >= 0x70 && v < 0x80) {
+		ch.vol += vx * ticks;
+	} else if (v >= 0x80 && v < 0x90) {
+		ch.vol -= vx;
+	} else if (v >= 0x90 && v < 0xa0) {
+		ch.vol += vx;
+	} else if (v >= 0xa0 && v < 0xb0) {
+		if (vx) ch.vib_speed = vx;
+	} else if (v >= 0xb0 && v < 0xc0) {
+		if (vx) ch.vib_depth = vx;
+		vibrato = true;
+	} else if (v >= 0xc0 && v < 0xd0) {
+		ch.pan = vx << 4;
+	} else if (v >= 0xd0 && v < 0xe0) {
+		ch.pan -= vx * ticks;
+	} else if (v >= 0xe0 && v < 0xf0) {
+		ch.pan += vx * ticks;
+	} else if (v >= 0xf0 && vx) {
+		ch.porta = vx << 4;
+	}
+
+	// effect column
+	switch (fx) {
+	case 0x0: if (p) skip("arpeggio"); break;
+	case 0x1: if (p) ch.up = p; slide += ch.up * ticks / 16.0; break;
+	case 0x2: if (p) ch.down = p; slide -= ch.down * ticks / 16.0; break;
+	case 0x3: if (p) ch.porta = p; break;
+	case 0x4:
+		if (px) ch.vib_speed = px;
+		if (py) ch.vib_depth = py;
+		vibrato = true;
+		break;
+	case 0x5: vol_slide(p); break;
+	case 0x6: vol_slide(p); vibrato = true; break;
+	case 0x7: skip("tremolo"); break;
+	case 0x8: ch.pan = p; break;
+	case 0x9: skip("sample offset"); break;
+	case 0xa: vol_slide(p); break;
+	case 0xc: ch.vol = std::min(p, 64); explicit_vol = true; break;
+	case 0xe:
+		switch (px) {
+		case 0x1: if (py) ch.fine_up = py; slide += ch.fine_up / 16.0; break;
+		case 0x2: if (py) ch.fine_down = py; slide -= ch.fine_down / 16.0; break;
+		case 0x3: skip("glissando"); break;
+		case 0x4: skip("vibrato waveform"); break;
+		case 0x5: skip("finetune"); break;
+		case 0x6: skip("pattern loop"); break;
+		case 0x7: skip("tremolo waveform"); break;
+		case 0x9: skip("retrigger"); break;
+		case 0xa: if (py) ch.fine_vol_up = py; ch.vol += ch.fine_vol_up; break;
+		case 0xb: if (py) ch.fine_vol_down = py; ch.vol -= ch.fine_vol_down; break;
+		case 0xc:  // note cut at tick py
+			if (!py) ch.vol = 0;
+			else if (py < r.speed) cut = true;
+			break;
+		case 0xd: if (py) skip("note delay"); break;  // the note plays at the start of the row
+		case 0xe: break;                              // pattern delay, done for the row
+		default: skip("other effects"); break;
+		}
+		break;
+	case 0x14:  // Kxx: key off at tick xx
+		if (p < r.speed && !(c.note > 0 && c.note < 97)) f.note = 1;
+		break;
+	case 0x15: skip("envelope position"); break;
+	case 0x19:  // Pxy: right x or left y a tick
+		if (p) ch.pan_slide = p;
+		ch.pan += ((ch.pan_slide >> 4) ? (ch.pan_slide >> 4) : -(ch.pan_slide & 15)) * ticks;
+		break;
+	case 0x1b: skip("retrigger"); break;
+	case 0x1d: skip("tremor"); break;
+	case 0x21:  // extra fine slides, a quarter of the fine ones
+		if (px == 1) {
+			if (py) ch.xfine_up = py;
+			slide += ch.xfine_up / 64.0;
+		} else if (px == 2) {
+			if (py) ch.xfine_down = py;
+			slide -= ch.xfine_down / 64.0;
+		}
+		break;
+	case 0xb: case 0xd: case 0xf: case 0x10: case 0x11: break;  // song-wide, done for the row
+	default: skip("other effects"); break;
+	}
+
+	// volume: 0..64, scaled by the global volume, to the editor's 0..99
+	ch.vol = std::clamp(ch.vol, 0, 64);
+	const int volume = (int)std::lround(ch.vol * r.gvol / 64.0 * 99.0 / 64.0);
+	if (explicit_vol || volume != ch.sent.volume) {
+		f.volume = (uint8_t)volume;
+		ch.sent.volume = volume;
+	}
+	if (cut) ch.vol = 0;  // silent from the next row
+
+	// pitch slides: the row's total, spread over the row
+	int slide_rate = 0;
+	if (slide != 0) {
+		const double rate = pitch_rate(ch.note, slide, r.ticks);
+		slide_rate = (rate < 0 ? -1 : 1) * effect_value(rate, 99);
+		ch.note = std::clamp(ch.note + slide, 2.0, 97.0);
+	}
+
+	// tone portamento, at the rate of its first row
+	int porta = 0;
+	if (porta_row && ch.target >= 0) {
+		const double step = ch.porta * ticks / 16.0;  // semitones this row
+		const bool down = ch.target < ch.note;
+		if (ch.sent.porta && ch.sent.porta_param == ch.porta) porta = ch.sent.porta;
+		else porta = std::max(1, effect_value(pitch_rate(ch.note, down ? -step : step, r.ticks), 98));  // P99 is legato
+		ch.note = down ? std::max(ch.target, ch.note - step) : std::min(ch.target, ch.note + step);
+	}
+
+	// vibrato: FT2 moves it on all but a row's first tick, 64 steps a cycle,
+	// +-depth/8 semitone; the driver's goes 192 steps at 160 Hz, +-127*depth/16 units
+	int vib = 0;
+	if (vibrato && r.speed > 1) {
+		const double hz = 0.4 * r.bpm * ch.vib_speed * (r.speed - 1) / r.speed / 64.0;
+		const int speed = std::clamp((int)std::lround(hz * 192 / UPDATE_RATE_HZ), ch.vib_speed ? 1 : 0, 9);
+		const double units = driver_pitch(ch.note) * (std::pow(2.0, ch.vib_depth / 8.0 / 12.0) - 1.0);
+		const int depth = std::clamp((int)std::lround(units * 16 / 127), ch.vib_depth ? 1 : 0, 9);
+		if (speed && depth) vib = speed * 10 + depth;
+	}
+
+	ch.pan = std::clamp(ch.pan, 0, 255);
+	const int pan = std::min(99, (int)std::lround(ch.pan * 100 / 256.0));
+
+	auto send = [&](char e, int value) {
+		f.effect = (uint8_t)e;
+		f.value = (uint8_t)value;
+	};
+	auto send_porta = [&] {
+		send('P', porta);
+		ch.sent.porta = porta;
+		ch.sent.porta_param = ch.porta;
+	};
+	if (f.note >= 2 && porta != ch.sent.porta) {  // whether the note glides or plays
+		send_porta();
+	} else if (slide_rate != ch.sent.slide) {
+		const int dir = slide_rate ? slide_rate : ch.sent.slide;
+		send(dir > 0 ? 'U' : 'D', std::abs(slide_rate));
+		ch.sent.slide = slide_rate;
+	} else if (porta != ch.sent.porta) {
+		send_porta();
+	} else if (vib != ch.sent.vibrato) {
+		send('V', vib);
+		ch.sent.vibrato = vib;
+	} else if (pan != ch.sent.pan) {
+		send('S', pan);
+		ch.sent.pan = pan;
+	}
+}
+
+// Where the instruments start: after the patterns. -1 if the file ends first.
+long long xm_instruments_offset(const Bytes& in, int header_size)
+{
+	long long pp = 60 + (long long)header_size;
+	const int patterns = rd_word_lh(&in.p[60 + 10]);
+	for (int ptn = 0; ptn < patterns; ++ptn) {
+		if (!in.has(pp, 9)) return -1;
+		pp += (long long)(unsigned)rd_dword_lh(&in.p[pp]) + rd_word_lh(&in.p[pp + 7]);
+	}
+	return pp;
+}
+
+// Each instrument's default volume and pan, read leniently: what can't be
+// read keeps FT2's defaults, so the notes import works without them.
+std::vector<XmDefaults> read_xm_defaults(const Bytes& in, long long pp)
+{
+	const u8* xm = in.p;
+	std::vector<XmDefaults> out(rd_word_lh(&xm[60 + 12]));
+	for (size_t k = 0; k < out.size() && pp >= 0; ++k) {
+		if (!in.has(pp, 29)) break;
+		const long long header_size = (unsigned)rd_dword_lh(&xm[pp]);
+		const int count = rd_word_lh(&xm[pp + 27]);
+		if (header_size < 29) break;
+		if (!count) {
+			pp += header_size;
+			continue;
+		}
+		if (!in.has(pp, 33 + 96)) break;
+		const long long sample_header_size = (unsigned)rd_dword_lh(&xm[pp + 29]);
+		const int keymap_c4 = xm[pp + 33 + 48];
+		if (sample_header_size < 40) break;
+		const int pick = keymap_c4 < count ? keymap_c4 : 0;
+		const long long headers = pp + header_size;
+		long long data = headers + (long long)count * sample_header_size;
+		for (int j = 0; j < count; ++j) {
+			const long long h = headers + (long long)j * sample_header_size;
+			if (!in.has(h, 40)) return out;
+			if (j == pick) out[k] = {std::min<int>(xm[h + 12], 64), xm[h + 15]};
+			data += (unsigned)rd_dword_lh(&xm[h]);
+		}
+		pp = data;
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------
 // ImportXM, called by MImportXMSongClick (song=true) and
 // MImportXMSoundEffectsClick (song=false).
 
 bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples, std::string* message,
-               int* instruments_filled)
+               XmImportInfo* info)
 {
-	if (instruments_filled) *instruments_filled = 0;
+	if (info) *info = XmImportInfo{};
 	const Bytes in(data);
 	const u8* xm = in.p;
 	const long long size = in.size;
@@ -552,7 +853,19 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 
 	const char* truncated = "Module is truncated";
 
-	for (int ord = 0; ord < order_len; ++ord) {
+	const std::vector<XmDefaults> defaults = read_xm_defaults(in, xm_instruments_offset(in, header_size));
+	std::vector<XmChannel> chs(CHANNELS);
+	std::map<std::string, int> skipped;
+	std::vector<XmCell> cells((size_t)channels);
+	int gvol = 64, gvol_slide = 0;
+
+	// Song: the orders are followed as Bxx and Dxx send them, each imported
+	// once; going back to one already imported is where the song loops.
+	std::vector<int> order_row((size_t)order_len, -1);
+	int loop_row = -1;
+
+	int ord = 0, start_row = 0;
+	while (ord < order_len) {
 		if (!song) {
 			out.emplace_back();
 			s = &out.back();
@@ -568,7 +881,13 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 			}
 
 			s->effect = true;
+			for (XmChannel& c : chs) c.sent = {};  // each sound effect starts the driver's channels afresh
 		} else {
+			if (order_row[ord] >= 0) {
+				loop_row = order_row[ord];
+				break;
+			}
+			order_row[ord] = dst_row;
 			if (ord == order_loop) s->loop_start = dst_row;
 		}
 
@@ -590,6 +909,8 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 
 		const int patlen = rd_word_lh(&xm[pp + 5]);
 		pp += rd_dword_lh(&xm[pp]);
+
+		int next = ord + 1, next_row = 0;
 
 		for (int row = 0; row < patlen; ++row) {
 			for (int chn = 0; chn < channels; ++chn) {
@@ -617,66 +938,64 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 					param = xm[pp++];
 				}
 
-				// Fxx sets the ticks per row below 0x20 and the BPM from there
-				// up; F00, which stops the song, is ignored.
-				if (fx == 0x0f && param > 0) {
-					if (param < 0x20) speed = param;
-					else bpm = param;
-				}
+				cells[(size_t)chn] = {note, ins, vol, fx, param};
+			}
 
-				// A row lasts speed*2.5/bpm seconds in FT2 and speed/160 s in
-				// the driver. (The original ignored the BPM and used speed*1.6,
-				// playing songs at 125 BPM twice as fast.)
-				const int row_speed = std::clamp((int)std::lround(speed * 2.5 * UPDATE_RATE_HZ / bpm), 1, 99);
-				if (row_speed != speed_prev) {
-					speed_prev = row_speed;
-					s->row_mut(dst_row).speed = row_speed;
-				}
+			if (row < start_row) continue;  // a Dxx into this pattern skips these
 
-				if (chn < 8) {
-					NoteField& f = s->row_mut(dst_row).chn[chn];
-
-					if (note == 97) {
-						f.note = 1;
-					} else {
-						if (note > 0 && note < 97) {
-							// Without samples, notes go two octaves up, for samples
-							// prepared the SNES GSS way (32 kHz, B +21 cents). With
-							// the XM's own samples, retuned to the driver's C-4,
-							// they stay at their written octave.
-							note = note - 1 + (samples ? 0 : 24) + 2;
-
-							if (note < 2) note = 2;
-							if (note >= 2 + 12 * 8) note = 2 + 12 * 8 - 1;
-
-							f.note = (uint8_t)note;
-						}
-					}
-
-					if (ins) f.instrument = (uint8_t)ins;
-
-					if (vol) {
-						// LEGACY BUG: the raw volume column byte is scaled, but
-						// XM stores volume 0..64 as 0x10..0x50 and uses the
-						// other values for volume column effects, so volumes
-						// come out too loud and those effects become volumes.
-						vol = (int)((float)vol * 1.547f);
-
-						if (vol < 1) vol = 1;
-						if (vol > 99) vol = 99;
-
-						f.volume = (uint8_t)vol;
-					}
+			// song-wide effects
+			int delay = 0, jump = -1, brk = -1;
+			for (const XmCell& c : cells) {
+				switch (c.fx) {
+				case 0xb: jump = c.param; break;
+				case 0xd: brk = (c.param >> 4) * 10 + (c.param & 15); break;
+				case 0xe: if ((c.param >> 4) == 0xe) delay = c.param & 15; break;
+				// F00, which stops the song, is ignored
+				case 0xf: if (c.param) (c.param < 0x20 ? speed : bpm) = c.param; break;
+				case 0x10: gvol = std::min(c.param, 64); break;
 				}
 			}
+			const int spd = std::max(speed, 1);
+			for (const XmCell& c : cells) {
+				if (c.fx != 0x11) continue;
+				if (c.param) gvol_slide = c.param;
+				const int t = (spd - 1) * (1 + delay);
+				gvol += (gvol_slide >> 4 ? (gvol_slide >> 4) : -(gvol_slide & 15)) * t;
+			}
+			gvol = std::clamp(gvol, 0, 64);
+
+			// A row lasts speed*2.5/bpm seconds in FT2 and its speed/160 s in
+			// the driver. (The original ignored the BPM and used speed*1.6,
+			// playing songs at 125 BPM twice as fast.)
+			XmRow r;
+			r.speed = spd;
+			r.bpm = bpm;
+			r.repeat = 1 + delay;
+			r.ticks = std::clamp((int)std::lround(spd * 2.5 * UPDATE_RATE_HZ / bpm * r.repeat), 1, 99);
+			r.gvol = gvol;
+			if (r.ticks != speed_prev) {
+				speed_prev = r.ticks;
+				s->row_mut(dst_row).speed = r.ticks;
+			}
+
+			for (int chn = 0; chn < channels && chn < CHANNELS; ++chn)
+				xm_convert_cell(cells[(size_t)chn], r, defaults, samples, chs[(size_t)chn], s->row_mut(dst_row).chn[chn], skipped);
 
 			++dst_row;
 
 			if (dst_row >= MAX_ROWS) break;
+
+			if (jump >= 0 || brk >= 0) {
+				if (jump >= 0) next = jump;
+				next_row = brk >= 0 ? brk : 0;
+				break;
+			}
 		}
 
 		if (song) {
 			if (dst_row >= MAX_ROWS) break;
+			ord = next;
+			start_row = next_row;
 		} else {
 			// The original wrote this marker even when dst_row==MAX_ROWS,
 			// one row past the end.
@@ -685,10 +1004,12 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 			// The original stopped at dst_song>MAX_SONGS, so it cleared and
 			// filled one song past the end of the song list first.
 			if (song_cur + (int)out.size() >= MAX_SONGS) break;
+			++ord;
 		}
 	}
 
 	if (song) {
+		if (loop_row >= 0) s->loop_start = loop_row;
 		if (dst_row < MAX_ROWS) s->row_mut(dst_row).marker = true;  // unguarded in the original
 		s->length = dst_row;
 	}
@@ -696,19 +1017,25 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 	// the samples, after all the patterns
 	std::vector<XmSample> imported;
 	if (samples) {
-		long long pp = 60 + (long long)header_size;
-		const int patterns = rd_word_lh(&xm[60 + 10]);
-		for (int ptn = 0; ptn < patterns; ++ptn) {
-			if (!in.has(pp, 9)) return fail(message, truncated);
-			pp += (long long)(unsigned)rd_dword_lh(&xm[pp]) + rd_word_lh(&xm[pp + 7]);
-		}
+		const long long pp = xm_instruments_offset(in, header_size);
+		if (pp < 0) return fail(message, truncated);
 		if (!read_xm_samples(in, pp, imported, message)) return false;
 	}
 
 	// Each song was built from a cleared one (SongClear() in the original).
 	for (size_t i = 0; i < out.size(); ++i) m.songs[song_cur + (int)i] = std::move(out[i]);
 	for (XmSample& x : imported) m.instruments[x.slot] = std::move(x.ins);
-	if (instruments_filled) *instruments_filled = (int)imported.size();
+	if (info) {
+		info->instruments_filled = (int)imported.size();
+		std::vector<std::pair<int, std::string>> list;
+		for (const auto& [what, n] : skipped) list.push_back({-n, what});
+		if (channels > CHANNELS) list.push_back({0, "channels 9 to " + std::to_string(channels)});
+		std::sort(list.begin(), list.end());
+		for (const auto& [n, what] : list) {
+			if (!info->not_converted.empty()) info->not_converted += ", ";
+			info->not_converted += n ? what + " (" + std::to_string(-n) + ")" : what;
+		}
+	}
 
 	return ok(message);
 }
