@@ -321,23 +321,18 @@ void App::draw_instruments()
 		hover_tip("Take the loop points from WAV file");
 
 		ImGui::BeginDisabled(!ins.loop_enable);  // the loop points only matter with the loop on
-		auto loop_point = [&](const char* text, const char* id, int& value, const char* jump, int target) {
+		// dragged like the EQ: a full drag across covers about the whole sample
+		const int last = ins.source_length > 0 ? ins.source_length - 1 : 0;
+		const float speed = last > 500 ? last / 500.0f : 1.0f;
+		auto loop_point = [&](const char* text, const char* id, int& value, const char* tip) {
 			label(text);
-			const float jump_w = ImGui::CalcTextSize(jump).x + style.FramePadding.x * 2;
-			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - jump_w - style.ItemSpacing.x);
-			if (ImGui::InputInt(id, &value)) {
-				if (value > ins.source_length - 1) value = ins.source_length - 1;
-				if (value < 0) value = 0;
-				changed = true;
-			}
-			ImGui::SameLine();
-			if (ImGui::Button(jump)) {
-				value = target;
-				changed = true;
-			}
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+			changed |= ImGui::DragInt(id, &value, speed, 0, last, "%d", ImGuiSliderFlags_AlwaysClamp);
+			hover_tip(tip);
 		};
-		loop_point("Start", "##loopstart", ins.loop_start, "To begin", 0);
-		loop_point("End", "##loopend", ins.loop_end, "To end", ins.length - 1);
+		loop_point("Start", "##loopstart", ins.loop_start,
+		           "Drag with left mouse button to change the loop start; double-click to type it");
+		loop_point("End", "##loopend", ins.loop_end, "Drag with left mouse button to change the loop end; double-click to type it");
 		ImGui::TextColored(theme::v4(theme::FAINT), "Loop of %d samples", ins.loop_end - ins.loop_start + 1);
 		ImGui::EndDisabled();
 		end_card();
