@@ -372,6 +372,7 @@ constexpr double DRIVER_C4_HZ = 32000.0 * 0x042c / 4096.0;  // 8343.75
 constexpr double XM_C4_HZ = 8363.0;
 constexpr double XM_RESAMPLE_ZEROS = 12;  // the sinc's zero crossings each side
 constexpr double XM_PI = 3.14159265358979323846;
+constexpr int BRR_SAFE_PEAK = 30720;  // see read_xm_samples()
 
 struct XmSample {
 	int slot;  // instrument slot, 0-based
@@ -537,6 +538,17 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 				int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
 				if (loop_type) fade = std::min(fade, ls);
 				for (int i = 0; i < fade; ++i) pcm[(size_t)i] = (int16_t)(pcm[(size_t)i] * i / fade);
+
+				// BRR decodes to 15 bits and wraps on overflow, and at its
+				// coarsest range a sample can come out up to 2048 off: near
+				// full scale (an 8-bit sample's -128 is -32768) that wraps,
+				// and the encoder's prediction carries the damage through the
+				// rest of the sample. Scale a sample that peaks above 15/16 of
+				// full scale (30720) down to it: -0.56 dB at most.
+				int peak = 0;
+				for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
+				if (peak > BRR_SAFE_PEAK)
+					for (int16_t& v : pcm) v = (int16_t)std::lround((double)v * BRR_SAFE_PEAK / peak);
 
 				const int len = (int)pcm.size();
 				ins.source = pcm;
