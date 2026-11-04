@@ -10,6 +10,7 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include "importers.h"
+#include "live.h"
 #include "modal.h"
 #include "song.h"
 #include "theme.h"
@@ -25,6 +26,8 @@ namespace {
 
 std::string file_name(const std::string& path) { return std::filesystem::u8path(path).filename().u8string(); }
 std::string file_dir(const std::string& path) { return std::filesystem::u8path(path).parent_path().u8string(); }
+
+constexpr int SPC_RATE = 32000;  // the SPC700 samples at 32 kHz
 
 void SDLCALL audio_callback(void* userdata, SDL_AudioStream* stream, int additional, int)
 {
@@ -84,11 +87,14 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 	editor_->auto_step = config_.auto_step;
 
 	// audio
-	player_.reset(new SpcPlayer(config_.sample_rate));
-	const SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, config_.sample_rate};
+	// The SPC700's own rate: the emulator can then be stepped a sample at a
+	// time to patch a playing song (live.h); SDL resamples for the device.
+	player_.reset(new SpcPlayer(SPC_RATE));
+	const SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, SPC_RATE};
 	audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_callback, player_.get());
 	if (audio_) {
 		SDL_ResumeAudioStreamDevice(audio_);
+		driver_idle(idle_);
 		SDL_AudioSpec dev;
 		int frames = 0;
 		if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio_), &dev, &frames) && dev.freq > 0)
@@ -134,19 +140,37 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 
 // --- playback ---------------------------------------------------------------------
 
+// The driver takes about 7 ticks from the start of an .spc to a channel's
+// first row sounding (measured; startChannel alone waits 4).
+constexpr double FOLLOW_START_TICKS = 7;
+
 bool App::play_song(Song& s, int start_row, bool mute, int one_sample)
 {
 	following_ = false;
+	live_.on = false;
 	if (start_row >= s.length) return false;
 
-	for (int i = 0; i < CHANNELS; ++i) compiler_.channel_mute[i] = editor_->channel_mute[i];
-
 	std::string error;
-	if (!compiler_.spc_compile(*module_, s, start_row, mute, false, one_sample, &error)) {
+	if (!compile_preview(s, start_row, mute, one_sample, &error)) {
 		message(error);
 		return false;
 	}
 	return player_->play(compiler_.spc_image(), SPC_FILE_SIZE);
+}
+
+bool App::compile_preview(Song& s, int start_row, bool mute, int one_sample, std::string* error)
+{
+	std::copy(editor_->channel_mute, editor_->channel_mute + CHANNELS, compiler_.channel_mute);
+	compiler_.all_channels = true;
+	const bool ok = compiler_.spc_compile(*module_, s, start_row, mute, false, one_sample, error);
+	compiler_.all_channels = false;
+	return ok;
+}
+
+std::shared_ptr<const LiveSong> App::live_song(const Song& s, int start_row) const
+{
+	const CompileStats& st = compiler_.stats();
+	return std::make_shared<const LiveSong>(compiler_.aram(), st.mem_top + st.music_size, SongTiming(s, start_row));
 }
 
 void App::play_current_song(int start_row, bool mute)
@@ -157,11 +181,68 @@ void App::play_current_song(int start_row, bool mute)
 	follow_song_ = ed.song_cur;
 	follow_start_ = start_row;
 	follow_row_ = ed.row_cur;
+	follow_offset_ = 0;
+
+	live_.on = true;
+	live_.song = ed.song_cur;
+	live_.start_row = start_row;
+	live_.use_mute = mute;
+	live_.playing = live_song(ed.song(), start_row);
+	std::copy(ed.channel_mute, ed.channel_mute + CHANNELS, live_.mute);
+	live_.dirty = false;
+	live_.job.reset();
 }
 
-// The driver takes about 7 ticks from the start of an .spc to a channel's
-// first row sounding (measured; startChannel alone waits 4).
-constexpr double FOLLOW_START_TICKS = 7;
+void App::update_live()
+{
+	if (!live_.on) return;
+	SongEditor& ed = *editor_;
+	if (!player_->playing() || ed.song_cur != live_.song) {
+		live_.on = false;  // stopped, or another song
+		return;
+	}
+
+	// a patch the audio thread made: the driver plays its compile now
+	if (live_.job) {
+		if (!live_.job->done.load(std::memory_order_acquire)) return;  // the next waits for it
+		const std::shared_ptr<LiveJob> job = std::move(live_.job);
+		if (job->moved) {  // else its place wasn't found: it plays on as it was
+			live_.playing = job->to;
+			std::copy(job->mute, job->mute + CHANNELS, live_.mute);
+			// the cursor follows the song's time in the new timing
+			follow_offset_ = job->tick - ((double)job->frames / player_->sample_rate() * UPDATE_RATE_HZ - FOLLOW_START_TICKS);
+		}
+	}
+
+	// recompile the edited song, at most every 50 ms (a slider drag edits every frame)
+	if (live_.use_mute && !std::equal(live_.mute, live_.mute + CHANNELS, ed.channel_mute)) live_.dirty = true;
+	if (!live_.dirty || SDL_GetTicks() < live_.next_compile) return;
+	live_.dirty = false;
+	live_.next_compile = SDL_GetTicks() + 50;
+	std::string error;
+	if (!compile_preview(ed.song(), live_.start_row, live_.use_mute, -1, &error)) return;  // too big: the last that fitted plays on
+
+	auto job = std::make_shared<LiveJob>();
+	job->to = live_song(ed.song(), live_.start_row);
+	std::copy(ed.channel_mute, ed.channel_mute + CHANNELS, job->mute);
+	if (job->to->same_as(*live_.playing)) {  // nothing to hear, as when a key only moved the cursor
+		std::copy(job->mute, job->mute + CHANNELS, live_.mute);
+		return;
+	}
+
+	// the audio thread moves the driver at its next frame boundary
+	live_.job = job;
+	const std::shared_ptr<const LiveSong> from = live_.playing;
+	const DriverIdle idle = idle_;
+	player_->queue_patch([job, from, idle](uint8_t* ram, int pc, long long frames) {
+		if (!idle.contains(pc)) return false;  // mid-frame: try the next sample
+		job->moved = live_patch(ram, *from, *job->to, &job->tick);
+		job->frames = frames;
+		job->done.store(true, std::memory_order_release);
+		return true;
+	});
+}
+
 
 void App::update_follow()
 {
@@ -175,7 +256,7 @@ void App::update_follow()
 	// what is being heard: rendered, less what is still queued for the device
 	double seconds = (double)player_->frames_played() / player_->sample_rate() - audio_latency_;
 	if (audio_) seconds -= (double)SDL_GetAudioStreamQueued(audio_) / 4 / player_->sample_rate();
-	const int row = song_play_row(ed.song(), follow_start_, seconds * UPDATE_RATE_HZ - FOLLOW_START_TICKS);
+	const int row = song_play_row(ed.song(), follow_start_, seconds * UPDATE_RATE_HZ - FOLLOW_START_TICKS + follow_offset_);
 	if (row != ed.row_cur) {
 		ed.row_cur = row;
 		ed.center_view();
@@ -200,6 +281,7 @@ void App::stop()
 {
 	player_->stop();
 	following_ = false;
+	live_.on = false;
 }
 
 // --- project ----------------------------------------------------------------------
@@ -658,6 +740,7 @@ void App::frame()
 	if (stats_dirty_ && SDL_GetTicks() >= dirty_at_ + 300) refresh_stats();
 
 	update_output_monitor();
+	update_live();
 	update_follow();
 
 	ImGui_ImplSDLRenderer3_NewFrame();

@@ -44,6 +44,7 @@ add_library(gsscore STATIC
 	core/export.cpp
 	core/gsm_io.cpp
 	core/importers.cpp
+	core/live.cpp
 	core/song.cpp
 	core/song_editor.cpp
 )

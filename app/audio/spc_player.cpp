@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 
+#include "Spc_Emu.h"
 #include "gme.h"
 
 namespace gss {
@@ -25,6 +26,7 @@ bool SpcPlayer::play(const uint8_t* spc, long size)
 		std::lock_guard<std::mutex> lock(mutex_);
 		emu_.swap(emu);
 		frames_ = 0;
+		queued_ = nullptr;
 		active_ = true;
 	}
 	return true;  // the old emulator is deleted here, outside the lock
@@ -35,7 +37,16 @@ void SpcPlayer::stop()
 	std::unique_ptr<Music_Emu, EmuDeleter> old;
 	std::lock_guard<std::mutex> lock(mutex_);
 	active_ = false;
+	queued_ = nullptr;
 	old.swap(emu_);
+}
+
+static Snes_Spc& spc_of(Music_Emu* emu) { return static_cast<Spc_Emu*>(emu)->spc(); }  // gme_open_data made an Spc_Emu
+
+void SpcPlayer::queue_patch(Patch f)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	queued_ = std::move(f);
 }
 
 void SpcPlayer::render(int16_t* out, int frames)
@@ -46,8 +57,19 @@ void SpcPlayer::render(int16_t* out, int frames)
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (emu_ && active_) {
-			if (gme_play(emu_.get(), samples, out)) {
-				for (int i = 0; i < samples; ++i) out[i] = 0;
+			// a queued patch: a frame at a time until it is made
+			int done = 0;
+			while (queued_ && done < frames) {
+				Snes_Spc& spc = spc_of(emu_.get());
+				if (queued_(spc.smp_ram(), spc.smp_regs().pc, frames_.load() + done)) {
+					queued_ = nullptr;
+					break;
+				}
+				if (gme_play(emu_.get(), 2, out + done * 2)) out[done * 2] = out[done * 2 + 1] = 0;
+				++done;
+			}
+			if (done < frames && gme_play(emu_.get(), (frames - done) * 2, out + done * 2)) {
+				for (int i = done * 2; i < samples; ++i) out[i] = 0;
 			}
 			frames_ += frames;
 			last_l_ = out[samples - 2];

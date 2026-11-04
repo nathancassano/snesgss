@@ -48,3 +48,7 @@ add_test(NAME song_editor COMMAND editor_test ${SNESGSS_ROOT}/test_projects/test
 add_executable(audio_test audio_test.cpp)
 target_link_libraries(audio_test PRIVATE gssaudio)
 add_test(NAME tuner COMMAND audio_test)
+
+add_executable(live_test live_test.cpp)
+target_link_libraries(live_test PRIVATE gsscore gssaudio)
+add_test(NAME live_update COMMAND live_test)

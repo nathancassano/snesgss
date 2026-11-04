@@ -66,7 +66,8 @@ void App::key_up(const SDL_KeyboardEvent& k)
 	editor_->shift_down = (k.mod & SDL_KMOD_SHIFT) != 0;
 
 	if (k.key == SDLK_RETURN || k.key == SDLK_KP_ENTER) stop();
-	if (note_key_semitone(k.scancode) != -2 && all_note_keys_up()) stop();
+	// the end of a note's audition; a song playing live plays on
+	if (note_key_semitone(k.scancode) != -2 && all_note_keys_up() && !live_.on) stop();
 }
 
 void App::key_down(const SDL_KeyboardEvent& k)
@@ -203,7 +204,7 @@ void App::key_down(const SDL_KeyboardEvent& k)
 				if (semitone != -2 && first) {
 					const int row = ed.row_cur;
 					ed.enter_note(ed.note_for_key(semitone));
-					play_row(row);
+					if (!live_.on) play_row(row);  // a song playing live picks the note up instead
 					ed.move_row(ed.auto_step);
 					return;
 				}

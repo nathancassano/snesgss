@@ -100,6 +100,7 @@ void App::mark_dirty()
 {
 	stats_dirty_ = true;
 	dirty_at_ = SDL_GetTicks();
+	live_.dirty = true;  // a playing song picks the change up
 }
 
 void App::refresh_stats()

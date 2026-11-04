@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -34,6 +35,15 @@ public:
 	// Frames rendered since play() started the song, for following it.
 	long long frames_played() const { return frames_.load(); }
 
+	// A change to the SPC700's RAM, made from render() between two samples:
+	// f gets the RAM, the CPU's program counter and the frames rendered so
+	// far, and returns false to be offered the next sample instead (so it can
+	// wait for the driver to idle). The emulator steps a sample at a time
+	// meanwhile, which needs the native rate, 32000. Replaces one not yet
+	// made; play() and stop() drop it.
+	using Patch = std::function<bool(uint8_t* ram, int pc, long long frames)>;
+	void queue_patch(Patch f);
+
 	// Interleaved stereo, frames * 2 samples. Outputs silence when stopped,
 	// fading out from the last sample to avoid a click.
 	void render(int16_t* out, int frames);
@@ -58,6 +68,7 @@ private:
 	std::atomic<bool> active_{false};
 	std::atomic<int> peak_l_{0}, peak_r_{0};
 	std::atomic<long long> frames_{0};
+	Patch queued_;
 	int last_l_ = 0, last_r_ = 0;
 
 	mutable std::mutex tap_mutex_;  // separate from mutex_, so the UI never waits on the emulator

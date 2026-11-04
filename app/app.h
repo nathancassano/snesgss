@@ -3,6 +3,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <atomic>
+
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -12,6 +14,8 @@
 #include "compiler.h"
 #include "config.h"
 #include "model.h"
+#include "live.h"
+#include "song.h"
 #include "song_editor.h"
 #include "spc_player.h"
 
@@ -35,9 +39,11 @@ private:
 
 	// --- playback (app.cpp) ---
 	bool play_song(Song& s, int start_row, bool mute, int one_sample);
-	// Plays the current song and moves the cursor with it (follow_*).
+	// Plays the current song, moves the cursor with it (follow_*) and keeps
+	// it up to date with edits as it plays (live_).
 	void play_current_song(int start_row, bool mute = true);
 	void update_follow();  // once a frame
+	void update_live();    // once a frame
 	void play_row(int row);
 	void play_note(int note, int ins);
 	void stop();
@@ -128,6 +134,33 @@ private:
 	int follow_song_ = 0;
 	int follow_start_ = 0;
 	int follow_row_ = 0;  // the row last set; another means the user moved
+	double follow_offset_ = 0;  // ticks: the song's time moves when an edit lands
+
+	// Live updates: after an edit the playing song is recompiled and the
+	// driver moved onto it (live.h), by the audio thread at a frame boundary.
+	struct LiveJob {
+		std::shared_ptr<const LiveSong> to;
+		bool mute[CHANNELS] = {};  // what it was compiled with
+		bool moved = false;        // set by the audio thread, then done
+		double tick = 0;
+		long long frames = 0;
+		std::atomic<bool> done{false};
+	};
+	struct Live {
+		bool on = false;
+		int song = 0, start_row = 0;
+		bool use_mute = true;
+		std::shared_ptr<const LiveSong> playing;  // what the driver plays
+		bool mute[CHANNELS] = {};                 // what it was compiled with
+		bool dirty = false;                       // an edit not compiled yet
+		Uint64 next_compile = 0;                  // at most every 50 ms
+		std::shared_ptr<LiveJob> job;             // queued with the player
+	} live_;
+	// Compiles s for playing, with every channel (Compiler::all_channels) so
+	// it can be moved onto a later compile; the result as a LiveSong.
+	bool compile_preview(Song& s, int start_row, bool mute, int one_sample, std::string* error);
+	std::shared_ptr<const LiveSong> live_song(const Song& s, int start_row) const;
+	DriverIdle idle_;  // where the driver waits for its next frame
 	ImFont* ui_font_ = nullptr;
 	ImFont* pattern_font_ = nullptr;
 	float pattern_font_size_ = 16.0f;

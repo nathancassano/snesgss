@@ -504,6 +504,11 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 
 	for (int chn = 0; chn < CHANNELS; ++chn) {
 		active[chn] = !(channel_is_empty(s, chn) || (channel_mute[chn] && mute));
+		if (all_channels) {
+			if (!active[chn])  // a rest throughout, holding the channel's place
+				for (int row = 0; row < MAX_ROWS; ++row) s.row_mut(row).chn[chn] = NoteField{};
+			active[chn] = true;
+		}
 		if (active[chn]) ++channels_all;
 	}
 

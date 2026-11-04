@@ -136,40 +136,65 @@ int song_duration_seconds(const Song& s)
 	return duration / UPDATE_RATE_HZ;
 }
 
-int song_play_row(const Song& s, int start_row, double ticks)
+SongTiming::SongTiming(const Song& s, int start_row) : start_row_(start_row)
 {
 	// the length and loop as Compiler::channel_compile sets them
-	int length = s.length;
-	int loop_start = s.loop_start;
-	if (!loop_start && length == MAX_ROWS - 1) {
-		length = song_find_last_row(s) + 2;
-		loop_start = length - 1;
+	length_ = s.length;
+	loop_start_ = s.loop_start;
+	if (!loop_start_ && length_ == MAX_ROWS - 1) {
+		length_ = song_find_last_row(s) + 2;
+		loop_start_ = length_ - 1;
 	}
-	if (length > MAX_ROWS) length = MAX_ROWS;
-	if (start_row < 0 || start_row >= length || ticks < 0) return start_row;
-	if (loop_start < 0 || loop_start >= length) loop_start = 0;
+	if (length_ > MAX_ROWS) length_ = MAX_ROWS;
+	if (loop_start_ < 0 || loop_start_ >= length_) loop_start_ = 0;
+	if (!valid()) return;
 
-	// each row lasts the speed set at or above it
-	std::vector<int> speed((size_t)length);
+	speed_.resize((size_t)length_);
+	at_.resize((size_t)length_ + 1);
 	int sp = DEFAULT_SPEED;
-	for (int row = 0; row < length; ++row) {
+	for (int row = 0; row < length_; ++row) {
 		if (s.row(row).speed) sp = s.row(row).speed;
-		speed[(size_t)row] = sp;
+		speed_[(size_t)row] = sp;
+		at_[(size_t)row + 1] = at_[(size_t)row] + sp;
 	}
+	first_pass_ = at_[(size_t)length_] - at_[(size_t)start_row_];
+	loop_ = at_[(size_t)length_] - at_[(size_t)loop_start_];
+}
 
-	for (int row = start_row; row < length; ++row) {
-		if (ticks < speed[(size_t)row]) return row;
-		ticks -= speed[(size_t)row];
-	}
+void SongTiming::locate(double ticks, int& row, double& into) const
+{
+	row = start_row_;
+	into = ticks;
+	if (!valid() || ticks < 0) return;
 
-	double loop = 0;
-	for (int row = loop_start; row < length; ++row) loop += speed[(size_t)row];
-	ticks = std::fmod(ticks, loop);
-	for (int row = loop_start; row < length; ++row) {
-		if (ticks < speed[(size_t)row]) return row;
-		ticks -= speed[(size_t)row];
+	double from = at_[(size_t)start_row_];  // where the pass searched starts, from row 0
+	if (ticks >= first_pass_) {
+		ticks = std::fmod(ticks - first_pass_, loop_);
+		from = at_[(size_t)loop_start_];
 	}
-	return length - 1;
+	// the last row starting at or before from + ticks
+	const double t = from + ticks;
+	const auto it = std::upper_bound(at_.begin(), at_.end() - 1, t);
+	row = std::clamp((int)(it - at_.begin()) - 1, 0, length_ - 1);
+	into = t - at_[(size_t)row];
+}
+
+double SongTiming::time_of(int row, double into) const
+{
+	if (!valid()) return into;
+	if (row >= start_row_ && row < length_) return at_[(size_t)row] - at_[(size_t)start_row_] + into;
+	if (row >= loop_start_ && row < start_row_) return first_pass_ + at_[(size_t)row] - at_[(size_t)loop_start_] + into;
+	// a row the song no longer plays: where the loop starts
+	return loop_start_ >= start_row_ ? at_[(size_t)loop_start_] - at_[(size_t)start_row_] : first_pass_;
+}
+
+int song_play_row(const Song& s, int start_row, double ticks)
+{
+	const SongTiming timing(s, start_row);
+	int row;
+	double into;
+	timing.locate(ticks, row, into);
+	return row;
 }
 
 void delete_song(Module& m, int i)

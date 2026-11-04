@@ -10,3 +10,5 @@ Local changes:
 
 - `gme.cpp`, `gme_identify_extension`: replaced a cast used as an lvalue
   (a Borland C++ extension) with a plain pointer assignment.
+- `Spc_Emu.h`: added `spc()`, giving the editor the emulated SPC700's RAM
+  and registers, to move a playing preview onto a newer compile.

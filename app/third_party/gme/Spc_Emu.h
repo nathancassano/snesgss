@@ -44,6 +44,10 @@ public:
 	// Prevents channels and global volumes from being phase-negated
 	void disable_surround( bool disable = true );
 	
+	// The emulated SPC700: its RAM and registers, for the editor's live
+	// updates (local change)
+	Snes_Spc& spc() { return apu; }
+	
 	static gme_type_t static_type() { return gme_spc_type; }
 	
 public:

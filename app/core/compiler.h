@@ -40,6 +40,11 @@ public:
 	// Channel mute flags used when compiling with mute=true.
 	bool channel_mute[CHANNELS] = {};
 
+	// Compile all 8 channels, the muted and empty ones as rests, so music
+	// channel N is always the song's channel N: a playing preview can then be
+	// moved onto a newer compile (see live.h). Not for exports.
+	bool all_channels = false;
+
 	// Builds ARAM and the .spc image for song s starting at start_row.
 	// effects=true compiles sound effects too (export); effects=false
 	// patches the driver to start playing immediately (preview).
