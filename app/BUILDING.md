@@ -81,7 +81,7 @@ and in CI.
 | `app/audio/` | SPC playback through Game_Music_Emu |
 | `app/third_party/gme/` | Game_Music_Emu 0.6.0, SPC only (LGPL 2.1) |
 | `app/tests/` | tests; `app/tests/golden/` holds exports made by the original `snesgss.exe` |
-| `src/` | the original Borland C++ Builder source, kept for reference |
+| `legacy/` | the original editor, kept for reference: `snesgss.exe` (v1.43), its `snesgss.cfg`, the 2014 release archive `snesgss.zip`, and its Borland C++ Builder source in `legacy/src/` |
 
 ## Golden exports
 

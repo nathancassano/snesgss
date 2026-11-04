@@ -1,6 +1,6 @@
 # Game_Music_Emu 0.6.0 (SPC only)
 
-Copied from the original editor's `src/gme`. Copyright (C) 2003-2006 Shay
+Copied from the original editor's `legacy/src/gme`. Copyright (C) 2003-2006 Shay
 Green, licensed under the GNU Lesser General Public License 2.1 or later
 (see the headers of each file).
 

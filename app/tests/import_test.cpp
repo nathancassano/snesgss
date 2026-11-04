@@ -1,5 +1,5 @@
 // Importer tests on synthetic files built in code. Expected values are worked
-// out by hand from the original handlers in src/UnitMain.cpp.
+// out by hand from the original handlers in legacy/src/UnitMain.cpp.
 #include <array>
 #include <cstdint>
 #include <cstdio>

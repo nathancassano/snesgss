@@ -288,7 +288,9 @@ the stereo enable command must be sent first.
 The editor in `app/` is a rewrite of the original `snesgss.exe` for Windows,
 Linux and macOS (SDL3 and Dear ImGui). It reads and writes the same `.gsm`
 projects, and its exports are byte for byte those of `snesgss.exe` v1.43.
-See [app/BUILDING.md](app/BUILDING.md) to build it.
+See [app/BUILDING.md](app/BUILDING.md) to build it. The original editor, its
+release archive and its Borland C++ Builder source are kept in
+[legacy/](legacy/).
 
 
 ## Music data format

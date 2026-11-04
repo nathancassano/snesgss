@@ -325,7 +325,7 @@ void SongEditor::copy_cut(bool copy, bool cut, bool shift)
 						case 0: n.note = m.note; break;
 						case 1: n.instrument = m.instrument; break;
 						// LEGACY BUG: the original shifts the volume column into
-						// the effect value field (src/UnitMain.cpp:1133).
+						// the effect value field (legacy/src/UnitMain.cpp:1133).
 						case 2: n.value = m.volume; break;
 						case 3: n.effect = m.effect; break;
 						case 4: n.value = m.value; break;
