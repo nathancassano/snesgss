@@ -23,7 +23,7 @@ constexpr int CHANNELS = 8;
 constexpr int UPDATE_RATE_HZ = 160;  // quantization of music events in the driver
 constexpr int DEFAULT_SPEED = 20;    // UPDATE_RATE_HZ/(120/60*4), 120 BPM
 
-constexpr const char* VERSION_STR = "SNES GSS v1.50";
+constexpr const char* VERSION_STR = "SNES GSS v1.51";
 
 struct Instrument {
 	// 16-bit mono source PCM. Empty means the slot has no sample. When not
