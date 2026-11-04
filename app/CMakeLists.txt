@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 # The oldest macOS supported; must be set before project().
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS the build runs on")
 
-project(snesgss VERSION 1.43 LANGUAGES C CXX)
+project(snesgss VERSION 1.50 LANGUAGES C CXX)
 
 # This file lives in app/ with all the code it builds; the repository root
 # holds the test projects. Configure with: cmake -S app -B app/build
