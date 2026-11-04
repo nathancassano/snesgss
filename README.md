@@ -7,20 +7,21 @@ driver.
 
 ## Version history
 
-- **v1.51** 03.11.26 – the interface scales to the display 
+- **v1.51** 03.11.26 – the interface scales to the display. View > Zoom
   (Ctrl+= / Ctrl+-) makes it bigger or smaller and saves preferences.
 - **v1.50** 03.11.26 – new editor for Windows, Linux and macOS, replacing the
   Borland one (kept in `legacy/`); same projects and byte-identical exports.
-  Edits are heard while the song plays, and the cursor follows it; one-window
-  workspace with drag-and-drop song and instrument lists; XM import brings in
-  samples, envelopes, tempo and effects; imports add songs instead of overwriting
-  the current one, and importing a file again replaces what it imported
+  One-window workspace with drag-and-drop song and instrument lists. 
+  Edits are heard while the song plays, and the cursor follows it.
+  XM import brings in samples, envelopes, tempo and effects. 
+  Imports add songs instead of overwriting.
 
 The original `snesgss.exe`:
 
 
 - **v1.43** 11.10.26 – SPC700 driver fix for deadlock in the command handshake
-- **v1.42** 20.02.17 – Instrument selection in the main menu - **v1.41** 25.05.14 – MIDI input device can be changed in the config file
+- **v1.42** 20.02.17 – Instrument selection in the main menu
+- **v1.41** 25.05.14 – MIDI input device can be changed in the config file
 - **v1.4** 24.05.14 – paste over; shifting markers and labels in multichannel Expand/Shrink; MIDI input support
 - **v1.31** 03.04.14 – song duration estimate, displayed in the window header
 - **v1.3** 02.04.14 – Output monitor and built-in tuner; minor fixes
