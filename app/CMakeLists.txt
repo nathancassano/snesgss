@@ -1,7 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
 
-# The oldest macOS supported; must be set before project().
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS the build runs on")
+# The oldest macOS supported; must be set before project(). Intel builds go
+# back to 10.15 (Catalina, std::filesystem's floor); Apple Silicon starts at 11.
+if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+	set(SNESGSS_MACOS_MIN "10.15")
+else()
+	set(SNESGSS_MACOS_MIN "11.0")
+endif()
+set(CMAKE_OSX_DEPLOYMENT_TARGET "${SNESGSS_MACOS_MIN}" CACHE STRING "Oldest macOS the build runs on")
 
 project(snesgss VERSION 1.50 LANGUAGES C CXX)
 

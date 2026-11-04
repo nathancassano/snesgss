@@ -91,7 +91,8 @@ jobs:
 
   macos:
     # Apple Silicon and Intel, each built and tested natively. SDL is linked
-    # in statically; the app runs on macOS 11 and later.
+    # in statically; the app runs on macOS 11 and later, the Intel one on
+    # 10.15 (Catalina) and later.
     strategy:
       matrix:
         include:
@@ -171,4 +172,4 @@ jobs:
         run: |
           prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $prerelease \
-            --notes "The Windows .exe and the macOS apps (arm64 for Apple Silicon, x86_64 for Intel; macOS 11+) are self-contained. The builds are unsigned: on macOS, right-click the app and choose Open the first time, or run \`xattr -dr com.apple.quarantine snesgss.app\`."
+            --notes "The Windows .exe and the macOS apps (arm64 for Apple Silicon, macOS 11+; x86_64 for Intel, macOS 10.15+) are self-contained. The builds are unsigned: on macOS, right-click the app and choose Open the first time, or run \`xattr -dr com.apple.quarantine snesgss.app\`."

@@ -38,8 +38,10 @@ the console it was started from.
 
 Build natively on a Mac (Xcode command line tools and CMake), with the
 commands at the top. SDL is linked statically, so `app/build/snesgss.app`
-needs nothing but macOS 11 or later. `-DCMAKE_OSX_ARCHITECTURES=arm64` or
-`x86_64` picks the architecture. The app is unsigned: right-click it and
+needs nothing but macOS. `-DCMAKE_OSX_ARCHITECTURES=arm64` or `x86_64` picks
+the architecture, and with it the oldest macOS the app runs on: 11 for arm64,
+10.15 (Catalina) for x86_64. `-DCMAKE_OSX_DEPLOYMENT_TARGET` overrides that.
+The app is unsigned: right-click it and
 choose Open the first time, or run
 `xattr -dr com.apple.quarantine snesgss.app`. Command line mode runs the
 binary inside the bundle: `snesgss.app/Contents/MacOS/snesgss project.gsm -e`.
