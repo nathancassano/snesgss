@@ -7,17 +7,14 @@ driver.
 
 ## Version history
 
-- **v1.51** 03.11.26 – the interface scales to the display (on a Mac it was
-  sized for pixels, not points) and follows it between monitors; View > Zoom
-  (Ctrl+= / Ctrl+-) makes it bigger or smaller, remembered; the Intel Mac build
-  runs on macOS 10.15 Catalina
+- **v1.51** 03.11.26 – the interface scales to the display 
+  (Ctrl+= / Ctrl+-) makes it bigger or smaller and saves preferences.
 - **v1.50** 03.11.26 – new editor for Windows, Linux and macOS, replacing the
   Borland one (kept in `legacy/`); same projects and byte-identical exports.
   Edits are heard while the song plays, and the cursor follows it; one-window
   workspace with drag-and-drop song and instrument lists; XM import brings in
-  samples (retuned, seamlessly looped), envelopes, tempo and effects; imports
-  add songs instead of overwriting the current one, and importing a file
-  again replaces what it imported
+  samples, envelopes, tempo and effects; imports add songs instead of overwriting
+  the current one, and importing a file again replaces what it imported
 
 The original `snesgss.exe`:
 
