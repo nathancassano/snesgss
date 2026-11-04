@@ -1,5 +1,7 @@
 # SNES Game Sound System (or Solution)
 
+![The SNES GSS 1.50 editor: the song and instrument lists, the pattern of a song, and the SPC700 memory meter](app/Screenshot.png)
+
 A music and sound effects editor for SNES homebrew games, with its sound
 driver.
 
