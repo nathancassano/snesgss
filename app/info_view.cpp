@@ -107,6 +107,7 @@ void App::draw_info()
 
 	ImGui::SeparatorText("About");
 	ImGui::Text("%s", VERSION_STR);
+	ImGui::TextDisabled("Display scale %.3g, zoom %d%%", content_scale_, zoom_);
 	ImGui::TextUnformatted("Copyright \xc2\xa9 Bubble Zap, LLC 2014-15");
 	ImGui::TextUnformatted("Editor and SPC700 driver code by Shiru");
 	ImGui::TextUnformatted("Uses SPC-related parts from Game_Music_Emu by Blargg");

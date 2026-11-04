@@ -126,8 +126,11 @@ assigned to different drums are 10 for kick, 11 for snare, 12 for toms,
 | F1 | Song editor (pattern) |
 | F3 | Instrument editor |
 | F4 | Memory: the SPC700 memory map |
+| Ctrl+= , Ctrl+- | Zoom the interface in and out, 50% to 300% (View menu; remembered) |
 
-The songs and instruments are listed in the sidebar.
+The songs and instruments are listed in the sidebar. The interface follows
+the display's scaling; View > Zoom makes it bigger or smaller on top of that,
+and View > Actual Size returns to 100%. On a Mac, Cmd works as Ctrl.
 
 ### Song editor
 

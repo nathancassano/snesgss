@@ -198,12 +198,21 @@ void App::draw_transport()
 	stepper("Measure", "measure", measure, 2, 16, s);
 	if (measure != ed.song().measure) ed.song().measure = measure;
 
-	// right-aligned: the output monitor (levels), Memory, then Export
+	// right-aligned: the output monitor (levels), Memory, then Export. The
+	// monitor takes the room left, up to its full width, and gives way to
+	// the controls when there's too little (a narrow window, a big zoom).
 	const float button_w = 90 * s, gap = ImGui::GetStyle().ItemSpacing.x;
-	const float monitor_w = 180 * s;
-	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - button_w * 2 - gap * 2 - monitor_w - 12 * s);
-	draw_output_monitor(monitor_w, 34 * s);
-	ImGui::SameLine(0, gap + 12 * s);
+	ImGui::SameLine(0, 16 * s);
+	const float left_end = ImGui::GetCursorPosX();
+	const float buttons_x = ImGui::GetWindowContentRegionMax().x - button_w * 2 - gap;
+	const float monitor_w = std::min(180 * s, buttons_x - gap - 12 * s - left_end);
+	if (monitor_w >= 60 * s) {
+		ImGui::SameLine(buttons_x - gap - 12 * s - monitor_w);
+		draw_output_monitor(monitor_w, 34 * s);
+		ImGui::SameLine(0, gap + 12 * s);
+	} else {
+		ImGui::SameLine(std::max(left_end, buttons_x));
+	}
 	const bool memory_shown = tab_ == TAB_INFO;
 	if (memory_shown) ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::AMBER));
 	if (ImGui::Button("Memory", ImVec2(button_w, 34 * s))) select_tab(TAB_INFO);

@@ -164,7 +164,16 @@ private:
 	ImFont* ui_font_ = nullptr;
 	ImFont* pattern_font_ = nullptr;
 	float pattern_font_size_ = 16.0f;
-	float ui_scale_ = 1.0f;
+	float ui_scale_ = 1.0f;  // the display's content scale times the zoom
+
+	// --- interface scale (app.cpp) ---
+	void apply_scale();           // from the display and the zoom; between frames
+	void zoom_step(int direction);
+	void set_zoom(int percent);   // remembered in editor.cfg
+	float content_scale_ = 1.0f;  // the display's, as SDL reports it
+	int zoom_ = 100;              // percent
+	bool rescale_ = false;        // apply_scale() before the next frame
+	std::string settings_path_;   // editor.cfg in the user's settings folder
 
 	AppConfig config_;
 	std::unique_ptr<Module> module_;

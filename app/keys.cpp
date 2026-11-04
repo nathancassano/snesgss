@@ -82,6 +82,16 @@ void App::key_down(const SDL_KeyboardEvent& k)
 	if (!modals_.empty()) return;  // dialogs take the keyboard
 
 	// keys that work everywhere
+	if (ctrl) {
+		switch (k.key) {
+		case SDLK_EQUALS:
+		case SDLK_PLUS:
+		case SDLK_KP_PLUS: zoom_step(1); return;
+		case SDLK_MINUS:
+		case SDLK_KP_MINUS: zoom_step(-1); return;
+		default: break;
+		}
+	}
 	if (!ctrl && !shift) {
 		switch (k.key) {
 		case SDLK_F1: select_tab(TAB_SONG); return;

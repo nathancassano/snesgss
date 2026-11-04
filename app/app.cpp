@@ -83,6 +83,14 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 	}
 	config_.read(cfg);
 
+	// the editor's own settings, apart from the original's snesgss.cfg
+	if (char* pref = SDL_GetPrefPath("snesgss", "SNES GSS")) {
+		settings_path_ = std::string(pref) + "editor.cfg";
+		SDL_free(pref);
+		Config settings;
+		if (settings.load(settings_path_)) zoom_ = std::clamp(settings.get_int("UiZoom", 100), 50, 300);
+	}
+
 	editor_->page_step = config_.page_step;
 	editor_->auto_step = config_.auto_step;
 
@@ -104,16 +112,22 @@ bool App::init(SDL_Window* window, SDL_Renderer* renderer, int argc, char** argv
 	}
 
 	// interface
-	ui_scale_ = SDL_GetWindowDisplayScale(window);
-	if (ui_scale_ <= 0) ui_scale_ = 1.0f;
-
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr;  // nothing to persist yet
-
-	ImGuiStyle& style = ImGui::GetStyle();
-	theme::apply(style);
-	style.ScaleAllSizes(ui_scale_);
-	style.FontScaleDpi = ui_scale_;
+	apply_scale();
+	if (zoom_ > 100) {  // a bigger interface starts in a bigger window, as far as the display allows
+		int w = 0, h = 0;
+		SDL_GetWindowSize(window_, &w, &h);
+		w = w * zoom_ / 100;
+		h = h * zoom_ / 100;
+		SDL_Rect usable;
+		if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_), &usable)) {
+			w = std::min(w, usable.w * 9 / 10);
+			h = std::min(h, usable.h * 9 / 10);
+		}
+		SDL_SetWindowSize(window_, w, h);
+		SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+	}
 
 	ImFontConfig fc;
 	fc.FontDataOwnedByAtlas = false;
@@ -651,6 +665,7 @@ void App::event(const SDL_Event& e)
 		break;
 	case SDL_EVENT_KEY_UP: key_up(e.key); break;
 	case SDL_EVENT_MOUSE_BUTTON_UP: mark_dirty(); break;
+	case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: rescale_ = true; break;
 	default: break;
 	}
 }
@@ -705,6 +720,15 @@ void App::draw_menu()
 		ImGui::EndMenu();
 	}
 
+	if (ImGui::BeginMenu("View")) {
+		if (ImGui::MenuItem("Zoom In", "Ctrl+=", false, zoom_ < 300)) zoom_step(1);
+		if (ImGui::MenuItem("Zoom Out", "Ctrl+-", false, zoom_ > 50)) zoom_step(-1);
+		if (ImGui::MenuItem("Actual Size", nullptr, false, zoom_ != 100)) set_zoom(100);
+		ImGui::Separator();
+		ImGui::TextDisabled("Zoom %d%%", zoom_);
+		ImGui::EndMenu();
+	}
+
 	if (ImGui::BeginMenu("Instruments")) {
 		if (ImGui::MenuItem("Import SPCBank...")) show_file_dialog(FileDialog::IMPORT_BANK);
 		if (ImGui::MenuItem("Cleanup instruments"))
@@ -733,8 +757,59 @@ void App::draw_menu()
 	ImGui::EndMainMenuBar();
 }
 
+// --- interface scale --------------------------------------------------------------
+
+// Dear ImGui lays out in window coordinates, which on macOS and Wayland are
+// already scaled for the display (the backend renders them at the pixel
+// density), so the scale wanted is the display's content scale, not
+// SDL_GetWindowDisplayScale (that is per pixel).
+void App::apply_scale()
+{
+	const float content = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window_));
+	content_scale_ = content > 0 ? content : 1.0f;
+	ui_scale_ = content_scale_ * zoom_ / 100.0f;
+
+	ImGuiStyle style;  // ScaleAllSizes multiplies: start from an unscaled style
+	theme::apply(style);
+	style.ScaleAllSizes(ui_scale_);
+	style.FontScaleDpi = ui_scale_;  // both fonts follow this
+	ImGui::GetStyle() = style;
+}
+
+constexpr int ZOOM_STEPS[] = {50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
+
+void App::zoom_step(int direction)
+{
+	int z = zoom_;
+	if (direction > 0) {
+		for (int s : ZOOM_STEPS)
+			if (s > zoom_) {
+				z = s;
+				break;
+			}
+	} else {
+		for (int s : ZOOM_STEPS)
+			if (s < zoom_) z = s;
+	}
+	set_zoom(z);
+}
+
+void App::set_zoom(int percent)
+{
+	percent = std::clamp(percent, 50, 300);
+	if (percent == zoom_) return;
+	zoom_ = percent;
+	rescale_ = true;
+	if (!settings_path_.empty()) write_file(settings_path_, "UiZoom=" + std::to_string(zoom_) + "\n");
+}
+
 void App::frame()
 {
+	if (rescale_) {  // a zoom, or the window on a display with another scale
+		rescale_ = false;
+		apply_scale();
+	}
+
 	run_pending();
 
 	if (stats_dirty_ && SDL_GetTicks() >= dirty_at_ + 300) refresh_stats();
