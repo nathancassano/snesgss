@@ -512,25 +512,26 @@ static Song import_fx(const XmRows& rows, XmImportInfo* info = nullptr)
 
 static void test_xm_fx_volume()
 {
-	// speed 6: slides run 5 ticks a row; volume v of 64 is v*99/64
+	// speed 6: slides run on 5 of a row's 6 ticks. A row gets the RMS of its
+	// ticks' volumes (v of 64 is v*99/64), so a slide keeps its loudness.
 	const Song s = import_fx({
 		{{{49, 1, 0x30}, {49, 1, 0, 0xc, 0x20}}},        // volume column 32, C20
 		{{{0, 0, 0, 0xa, 0x04}, {0, 0, 0x62}}},           // A04: -20; column 62: -10
 		{{{0, 0, 0, 0xa, 0x00}, {0, 0, 0, 0xe, 0xa3}}},   // A00 again: 0; EA3: +3
 		{{{0, 1}, {0, 0, 0, 0x10, 0x20}}},                // instrument: back to 64; G20: half
-		{{{0, 0, 0, 0xe, 0xc0}, {0, 0, 0, 0xe, 0xc2}}},   // EC0: silent now; EC2: from the next row
+		{{{0, 0, 0, 0xe, 0xc0}, {0, 0, 0, 0xe, 0xc2}}},   // EC0: silent now; EC2: from tick 2
 		{{{}, {}}},
 	});
 	CHECK_EQ(s.row(0).chn[0].volume, 50);
 	CHECK_EQ(s.row(0).chn[1].volume, 50);
-	CHECK_EQ(s.row(1).chn[0].volume, 19);  // 12
-	CHECK_EQ(s.row(1).chn[1].volume, 34);  // 22
-	CHECK_EQ(s.row(2).chn[0].volume, 0);
+	CHECK_EQ(s.row(1).chn[0].volume, 36);  // 32, 28 ... 12: RMS 23
+	CHECK_EQ(s.row(1).chn[1].volume, 42);  // 32, 30 ... 22: RMS 27.2
+	CHECK_EQ(s.row(2).chn[0].volume, 9);   // 12, 8, 4, 0, 0, 0: RMS 6.1
 	CHECK_EQ(s.row(2).chn[1].volume, 39);  // 25
 	CHECK_EQ(s.row(3).chn[0].volume, 50);  // 64 at half global volume
 	CHECK_EQ(s.row(3).chn[1].volume, 19);  // 25 at half
 	CHECK_EQ(s.row(4).chn[0].volume, 0);
-	CHECK_EQ(s.row(4).chn[1].volume, 255);  // unchanged
+	CHECK_EQ(s.row(4).chn[1].volume, 11);  // 25 at half for 2 ticks, then 0: RMS 7.2
 	CHECK_EQ(s.row(5).chn[1].volume, 0);
 	CHECK_EQ(s.row(5).chn[0].volume, 255);
 }
@@ -658,13 +659,14 @@ static void test_xm_envelopes()
 	const Song& s = m.songs[0];
 	auto vol = [&](int row) { return (int)s.row(row).chn[0].volume; };
 
-	CHECK_EQ(vol(0), 255);  // 64: full, as the driver starts
-	CHECK_EQ(vol(1), 74);   // tick 6: 48
-	CHECK_EQ(vol(2), 50);   // tick 12: 32, held from the sustain point on
+	// each row the RMS of its ticks
+	CHECK_EQ(vol(0), 89);   // 64 falling to 50.7: 57.5
+	CHECK_EQ(vol(1), 64);   // 48 to 34.7: 41.6
+	CHECK_EQ(vol(2), 50);   // 32, held from the sustain point on
 	CHECK_EQ(vol(3), 255);
-	CHECK_EQ(vol(6), 255);  // the key off releases it: still 32 at its start...
+	CHECK_EQ(vol(6), 33);   // the key off releases it, fading: 21.6...
 	CHECK_EQ(s.row(6).chn[0].note, 0);  // ...and no key off for the driver yet
-	CHECK_EQ(vol(7), 9);    // 24 at a quarter fade
+	CHECK_EQ(vol(7), 4);    // the fade's last 2 ticks
 	CHECK_EQ(s.row(7).chn[0].note, 1);  // faded out by the row's end: now the key off
 	CHECK_EQ(vol(8), 255);
 

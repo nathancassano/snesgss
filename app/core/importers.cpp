@@ -688,7 +688,8 @@ struct XmRow {  // song-wide, for one row
 	int bpm;
 	int ticks;   // the row's length in driver ticks (its speed)
 	int repeat;  // 1 + pattern delay
-	int gvol;    // global volume 0..64
+	int gvol;    // global volume 0..64, on the first tick
+	int gvol_rate;  // and the change each tick after (Hxy)
 };
 
 void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaults>& defaults, bool samples,
@@ -734,12 +735,13 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		}
 	}
 
-	bool explicit_vol = false, vibrato = false, cut = false;
-	double slide = 0;  // semitones
+	bool explicit_vol = false, vibrato = false;
+	int vol_rate = 0;   // volume slide, each tick after the first
+	int cut_tick = -1;  // ECx: silent from tick x
+	double slide = 0;   // semitones
 	auto vol_slide = [&](int param) {
 		if (param) ch.vol_slide = param;
-		if (ch.vol_slide >> 4) ch.vol += (ch.vol_slide >> 4) * ticks;
-		else ch.vol -= (ch.vol_slide & 15) * ticks;
+		vol_rate += (ch.vol_slide >> 4) ? (ch.vol_slide >> 4) : -(ch.vol_slide & 15);
 	};
 
 	// volume column
@@ -747,9 +749,9 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		ch.vol = v - 0x10;
 		explicit_vol = true;
 	} else if (v >= 0x60 && v < 0x70) {
-		ch.vol -= vx * ticks;
+		vol_rate -= vx;
 	} else if (v >= 0x70 && v < 0x80) {
-		ch.vol += vx * ticks;
+		vol_rate += vx;
 	} else if (v >= 0x80 && v < 0x90) {
 		ch.vol -= vx;
 	} else if (v >= 0x90 && v < 0xa0) {
@@ -801,7 +803,7 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		case 0xb: if (py) ch.fine_vol_down = py; ch.vol -= ch.fine_vol_down; break;
 		case 0xc:  // note cut at tick py
 			if (!py) ch.vol = 0;
-			else if (py < r.speed) cut = true;
+			else if (py < r.speed) cut_tick = py;
 			break;
 		case 0xd: if (py) skip("note delay"); break;  // the note plays at the start of the row
 		case 0xe: break;                              // pattern delay, done for the row
@@ -829,31 +831,39 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 	default: skip("other effects"); break;
 	}
 
-	// The envelopes, at the start of the row, and on to its end. On the row
-	// an envelope starts, its peak over the row, so a quick rise isn't lost.
-	double env = 64, fade = 1, pan_env = 32;
-	if (inst) {
-		const bool started = c.ins != 0;
-		env = inst->vol_env.on ? inst->vol_env.value(ch.env_pos) : 64;
-		fade = vol_env ? ch.fade / 32768.0 : 1;
-		pan_env = inst->pan_env.on ? inst->pan_env.value(ch.pan_env_pos) : 32;
-		for (int t = 0; t < r.speed * r.repeat; ++t) {
+	// The row's level, tick by tick as FT2 plays it: the volume (set on the
+	// first tick, slid on the others, cut by ECx), the envelope and fadeout,
+	// and the global volume. The row gets their RMS, so a quick slide or a
+	// short envelope keeps its loudness rather than collapsing to one end:
+	// a note that a slide fades within its row still sounds. Then to the
+	// editor's 0..99.
+	ch.vol = std::clamp(ch.vol, 0, 64);
+	const double pan_env = inst && inst->pan_env.on ? inst->pan_env.value(ch.pan_env_pos) : 32;
+	const int row_ticks = r.speed * r.repeat;
+	double energy = 0;
+	int gvol = r.gvol;
+	for (int t = 0; t < row_ticks; ++t) {
+		if (t % r.speed) {  // the ticks slides work on
+			ch.vol = std::clamp(ch.vol + vol_rate, 0, 64);
+			gvol = std::clamp(gvol + r.gvol_rate, 0, 64);
+		}
+		if (t == cut_tick) ch.vol = 0;
+		double env = 64, fade = 1;
+		if (inst) {
+			if (inst->vol_env.on) env = inst->vol_env.value(ch.env_pos);
+			if (vol_env) fade = ch.fade / 32768.0;
 			inst->vol_env.step(ch.env_pos, ch.key_on);
 			inst->pan_env.step(ch.pan_env_pos, ch.key_on);
 			if (vol_env && !ch.key_on) ch.fade = std::max(0, ch.fade - inst->fadeout);
-			if (started && inst->vol_env.on) env = std::max(env, inst->vol_env.value(ch.env_pos));
 		}
+		const double level = ch.vol / 64.0 * gvol / 64.0 * env / 64.0 * fade;
+		energy += level * level;
 	}
-
-	// volume: 0..64, scaled by the envelope, fadeout and global volume, to
-	// the editor's 0..99
-	ch.vol = std::clamp(ch.vol, 0, 64);
-	const int volume = (int)std::lround(ch.vol * r.gvol / 64.0 * env / 64.0 * fade * 99.0 / 64.0);
+	const int volume = (int)std::lround(std::sqrt(energy / row_ticks) * 99.0);
 	if (!(vol_env && ch.silent) && (explicit_vol || volume != ch.sent.volume)) {
 		f.volume = (uint8_t)volume;
 		ch.sent.volume = volume;
 	}
-	if (cut) ch.vol = 0;  // silent from the next row
 
 	// a release that ends in silence by the end of the row: the driver's key off
 	if (vol_env && !ch.key_on && !ch.silent && f.note == 0 &&
@@ -1160,13 +1170,14 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 				}
 			}
 			const int spd = std::max(speed, 1);
+			const int gvol_first = std::clamp(gvol, 0, 64);  // the row's first tick
+			int gvol_rate = 0;
 			for (const XmCell& c : cells) {
 				if (c.fx != 0x11) continue;
 				if (c.param) gvol_slide = c.param;
-				const int t = (spd - 1) * (1 + delay);
-				gvol += (gvol_slide >> 4 ? (gvol_slide >> 4) : -(gvol_slide & 15)) * t;
+				gvol_rate += gvol_slide >> 4 ? (gvol_slide >> 4) : -(gvol_slide & 15);
 			}
-			gvol = std::clamp(gvol, 0, 64);
+			gvol = std::clamp(gvol_first + gvol_rate * (spd - 1) * (1 + delay), 0, 64);
 
 			// A row lasts speed*2.5/bpm seconds in FT2 and its speed/160 s in
 			// the driver. (The original ignored the BPM and used speed*1.6,
@@ -1176,7 +1187,8 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 			r.bpm = bpm;
 			r.repeat = 1 + delay;
 			r.ticks = std::clamp((int)std::lround(spd * 2.5 * UPDATE_RATE_HZ / bpm * r.repeat), 1, 99);
-			r.gvol = gvol;
+			r.gvol = gvol_first;
+			r.gvol_rate = gvol_rate;
 			if (r.ticks != speed_prev) {
 				speed_prev = r.ticks;
 				s->row_mut(dst_row).speed = r.ticks;
