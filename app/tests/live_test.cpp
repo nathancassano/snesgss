@@ -1,5 +1,6 @@
 // Live updates: moving a playing preview onto a newer compile, with the
 // driver running in the emulator.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -255,7 +256,7 @@ static EchoRun run_echo(Module& m, Song& s, int start_row = 0)
 	p.render(buf.data(), 1024);
 	r.tail = rms(buf);
 
-	const int lo = s.echo.on() ? s.echo.buffer_start() : ECHO_BUFFER_END;
+	const int lo = ECHO_BUFFER_END - c.stats().echo_size;  // the buffer the compiler reserved
 	CHECK(queued_patch(p, [&](uint8_t* ram, long long) {
 		r.ram_intact = true;
 		for (int adr = 0x200; adr < 0xf6e4; ++adr) {  // up to the streaming buffers, which the driver clears
@@ -349,6 +350,53 @@ static void test_echo()
 		c.spc_compile(*m, longer, 0, false, false, -1);
 		CHECK(c.song_compile(longer, 0, longer.echo.buffer_start() - 8, false) < 0);
 		CHECK(c.song_compile(longer, 0, longer.echo.buffer_start() - 4096, false) > 0);
+	}
+
+	// A song too short to wait out the longer delay gets that delay's buffer
+	// instead, so the DSP's old length can't run past it; and it still echoes.
+	{
+		Song& jingle = m->songs[2];
+		jingle = s;
+		jingle.length = 2;
+		jingle.loop_start = 0;
+		jingle.row_mut(0).speed = 6;
+		jingle.echo.delay = 2;
+		Compiler c;
+		CHECK(c.spc_compile(*m, jingle, 0, false, false, -1));
+		CHECK(c.stats().echo_size == 15 * 2048);
+		const ChannelWalk w = walk_channel(c.aram(), c.aram()[c.stats().mem_top + 1] | (c.aram()[c.stats().mem_top + 2] << 8));
+		bool off_first = false;  // FLG with the echo off: the hold, which this song has no time for
+		for (size_t i = 0; i + 1 < w.echo.size(); i += 2) off_first = off_first || (w.echo[i] == 0x6c && w.echo[i + 1] == 0x20);
+		CHECK(!off_first);
+		const EchoRun run = run_echo(*m, jingle);
+		CHECK(run.ok && run.ram_intact);
+		// long enough to wait, it keeps its own
+		jingle.length = 40;
+		CHECK(c.spc_compile(*m, jingle, 0, false, false, -1) && c.stats().echo_size == 2 * 2048);
+		jingle = Song();
+	}
+
+	// A song with no notes sets no echo up: nothing is reserved, and clearing
+	// the buffer doesn't reach the samples, wherever they end.
+	{
+		Song& blank = m->songs[2];
+		blank.echo.delay = 15;
+		blank.row_mut(0).speed = 10;
+		Compiler c;
+		CHECK(c.spc_compile(*m, s, 0, false, false, -1));
+		const std::vector<uint8_t> before(c.aram(), c.aram() + 65536);
+		CHECK(c.spc_compile(*m, blank, 0, false, false, -1) && c.stats().echo_size == 0);
+		CHECK(std::equal(before.begin() + 0x200, before.begin() + c.stats().mem_top, c.aram() + 0x200));
+		blank = Song();
+	}
+
+	// a delay out of range is the nearest the DSP has
+	{
+		Echo e;
+		e.delay = 40;
+		CHECK(e.steps() == 15 && e.buffer_size() == 15 * 2048 && e.buffer_start() == 0x7e00);
+		e.delay = -3;
+		CHECK(!e.on() && e.buffer_size() == 0);
 	}
 
 	// sound effects have no echo

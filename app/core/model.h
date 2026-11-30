@@ -79,9 +79,12 @@ struct Echo {
 	int volume_r = 40;
 	int fir[8] = {127, 0, 0, 0, 0, 0, 0, 0};  // -128..127, the echo's filter
 
-	bool on() const { return delay > 0; }
-	int buffer_size() const { return on() ? delay * ECHO_BYTES_PER_STEP : 0; }
-	// Where the buffer starts; it ends at ECHO_BUFFER_END.
+	// The delay the DSP can have: whatever delay holds, 0..ECHO_MAX_DELAY.
+	int steps() const { return delay < 0 ? 0 : (delay > ECHO_MAX_DELAY ? ECHO_MAX_DELAY : delay); }
+	bool on() const { return steps() > 0; }
+	int buffer_size() const { return steps() * ECHO_BYTES_PER_STEP; }
+	// Where the buffer starts; it ends at ECHO_BUFFER_END. (The compiler gives
+	// a few songs a longer one, see CompileStats::echo_size.)
 	int buffer_start() const { return ECHO_BUFFER_END - buffer_size(); }
 
 	bool operator==(const Echo& o) const

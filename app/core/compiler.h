@@ -29,7 +29,11 @@ struct CompileStats {
 	int mem_top = 0;  // first address after effects; music loads here
 	int instruments_count = 0;
 	int driver_size = 0;  // code size in ARAM, without the 2-byte header
-	int echo_size = 0;    // the song's echo buffer, ending at ECHO_BUFFER_END; 0 without echo
+	// The song's echo buffer, ending at ECHO_BUFFER_END; 0 without echo, or
+	// for a song with no notes. It is the size of the song's delay, except
+	// for a song too short to wait out a longer delay of another song (see
+	// Compiler::channel_compile), which gets the buffer of that delay.
+	int echo_size = 0;
 };
 
 class Compiler {
@@ -100,6 +104,8 @@ private:
 	int echo_carrier_ = -1;      // the channel whose data sets the echo registers, -1 without echo
 	std::vector<uint8_t> eon_;   // the DSP's echo enable bits, row by row
 	int echo_longest_ = 0;       // the longest echo delay of the module's songs
+	int echo_start_ = 0;         // where the song's echo buffer starts
+	bool echo_hold_ = false;     // the song leaves the echo off for the longest delay first
 	CompileStats stats_;
 };
 

@@ -158,7 +158,8 @@ void App::draw_echo_settings(Song& song)
 	const float width = 260 * ui_scale_;
 
 	ImGui::SetNextItemWidth(width);
-	changed |= ImGui::SliderInt("Delay", &e.delay, 0, ECHO_MAX_DELAY, e.delay ? "%d" : "off");
+	// AlwaysClamp: a value can be typed into a slider (Ctrl+click)
+	changed |= ImGui::SliderInt("Delay", &e.delay, 0, ECHO_MAX_DELAY, e.delay ? "%d" : "off", ImGuiSliderFlags_AlwaysClamp);
 	hover_tip("In steps of 16 ms. Each step takes 2048 bytes of the SPC700's RAM\nfrom this song's music, and only this song's.");
 	if (e.on()) ImGui::TextColored(theme::v4(theme::MUTED), "%d ms, %d bytes of RAM", e.delay * 16, e.buffer_size());
 	else ImGui::TextColored(theme::v4(theme::MUTED), "No echo, no RAM used");
@@ -166,14 +167,14 @@ void App::draw_echo_settings(Song& song)
 	ImGui::BeginDisabled(!e.on());
 
 	ImGui::SetNextItemWidth(width);
-	changed |= ImGui::SliderInt("Feedback", &e.feedback, -128, 127);
+	changed |= ImGui::SliderInt("Feedback", &e.feedback, -128, 127, "%d", ImGuiSliderFlags_AlwaysClamp);
 	hover_tip("How much of the echo is echoed again. Near the ends it never dies away.");
 
 	ImGui::SetNextItemWidth(width);
-	changed |= ImGui::SliderInt("Volume left", &e.volume_l, -128, 127);
+	changed |= ImGui::SliderInt("Volume left", &e.volume_l, -128, 127, "%d", ImGuiSliderFlags_AlwaysClamp);
 	hover_tip("Negative inverts the echo, which widens it in stereo and cancels it in mono.");
 	ImGui::SetNextItemWidth(width);
-	changed |= ImGui::SliderInt("Volume right", &e.volume_r, -128, 127);
+	changed |= ImGui::SliderInt("Volume right", &e.volume_r, -128, 127, "%d", ImGuiSliderFlags_AlwaysClamp);
 
 	// the filters of Nintendo's own driver
 	static const struct {
@@ -203,6 +204,10 @@ void App::draw_echo_settings(Song& song)
 	ImGui::SetNextItemWidth(width);
 	changed |= ImGui::DragInt4("##fir4", e.fir + 4, 0.5f, -128, 127);
 	for (int& tap : e.fir) tap = std::clamp(tap, -128, 127);
+	e.delay = std::clamp(e.delay, 0, ECHO_MAX_DELAY);
+	e.feedback = std::clamp(e.feedback, -128, 127);
+	e.volume_l = std::clamp(e.volume_l, -128, 127);
+	e.volume_r = std::clamp(e.volume_r, -128, 127);
 
 	ImGui::TextColored(theme::v4(theme::MUTED), "Channels start without echo: the effect E01\nswitches a channel's on, E00 off.");
 

@@ -194,7 +194,10 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 	// past the end of a shorter buffer, over the driver's own variables. So a
 	// song with a shorter delay than another in the module leaves the echo
 	// off for that longest delay first (the driver switches the echo off when
-	// music stops or loads, and it stays readable but unwritten).
+	// music stops or loads, and it stays readable but unwritten). A song
+	// that ends before that can't wait: it gets a buffer of the longest
+	// delay's size instead, which the old length stays inside (song_compile
+	// decides, in echo_hold_ and echo_start_).
 	const bool echo_song = echo_carrier_ >= 0;
 	const bool carrier = chn == echo_carrier_;
 	struct EchoEvent {
@@ -229,8 +232,8 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 	auto echo_setup = [&](int row) {
 		const Echo& e = s.echo;
 		auto registers = [&] {
-			dsp(DSP_EDL, e.delay);
-			dsp(DSP_ESA, e.buffer_start() >> 8);
+			dsp(DSP_EDL, e.steps());
+			dsp(DSP_ESA, echo_start_ >> 8);
 			for (int i = 0; i < 8; ++i) dsp(DSP_C0 + i * 16, e.fir[i]);
 			dsp(DSP_EON, eon_[row]);
 		};
@@ -243,7 +246,7 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 			return;
 		}
 
-		const int hold = e.delay < echo_longest_ ? echo_ticks(echo_longest_) : 0;
+		const int hold = echo_hold_ ? echo_ticks(echo_longest_) : 0;
 		dsp(DSP_EVOLL, 0);
 		dsp(DSP_EVOLR, 0);
 		dsp(DSP_EFB, 0);
@@ -252,7 +255,7 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 		if (hold) events[events_all++] = {hold, 1, {DSP_FLG}, {0}};
 		else dsp(DSP_FLG, 0);
 		events[events_all] = sound;
-		events[events_all++].tick = hold + echo_ticks(e.delay);
+		events[events_all++].tick = hold + echo_ticks(e.steps());
 		tick = 0;
 	};
 
@@ -649,6 +652,7 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 			if (active[chn] && echo_carrier_ < 0) echo_carrier_ = chn;
 		}
 
+		int ticks = 0, speed = DEFAULT_SPEED;  // the first pass, as channel_compile times it
 		for (int row = 0; row < length; ++row) {
 			int mask = 0;
 			for (int chn = 0; chn < CHANNELS; ++chn) {
@@ -657,6 +661,17 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 				if (on[chn]) mask |= bit[chn];
 			}
 			eon_[(size_t)row] = (uint8_t)mask;
+			if (s.row(row).speed) speed = s.row(row).speed;
+			ticks += speed;
+		}
+
+		// A shorter delay than another song's is held off for that one's
+		// length; a song that is over by then has its buffer sized for it.
+		echo_start_ = s.echo.buffer_start();
+		echo_hold_ = s.echo.steps() < echo_longest_;
+		if (echo_hold_ && ticks < echo_ticks(echo_longest_)) {
+			echo_hold_ = false;
+			echo_start_ = ECHO_BUFFER_END - echo_longest_ * ECHO_BYTES_PER_STEP;
 		}
 	}
 
@@ -681,7 +696,7 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 		adr += chn_size;
 	}
 
-	if (echo && adr > s.echo.buffer_start()) return -1;  // the music runs into its echo buffer
+	if (echo && adr > echo_start_) return -1;  // the music runs into its echo buffer
 
 	mem_[start_adr] = (uint8_t)channels_all;
 
@@ -772,10 +787,12 @@ bool Compiler::spc_compile(Module& m, Song& s, int start_row, bool mute, bool ef
 		return false;
 	}
 
-	if (echo && stats_.music_size > 0) {
-		// The buffer starts clear: this RAM may hold what was compiled before.
-		stats_.echo_size = s.echo.buffer_size();
-		std::memset(&mem_[s.echo.buffer_start()], 0, (size_t)stats_.echo_size);
+	if (echo_carrier_ >= 0) {
+		// The song set its echo up (one with no notes doesn't), and fits
+		// below the buffer. It starts clear: this RAM may hold what was
+		// compiled before.
+		stats_.echo_size = ECHO_BUFFER_END - echo_start_;
+		std::memset(&mem_[echo_start_], 0, (size_t)stats_.echo_size);
 	}
 
 	if (!effects) {  // preview: skip the bra mainLoopInit, run the preinitialized driver
@@ -810,7 +827,7 @@ void Compiler::echo_scan(const Module& m)
 {
 	echo_longest_ = 0;
 	for (const Song& s : m.songs)
-		if (!s.effect && s.echo.on() && s.echo.delay > echo_longest_ && !song_is_empty(s)) echo_longest_ = s.echo.delay;
+		if (!s.effect && s.echo.steps() > echo_longest_ && !song_is_empty(s)) echo_longest_ = s.echo.steps();
 }
 
 void Compiler::compile_all_songs(Module& m)
