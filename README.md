@@ -7,6 +7,9 @@ driver.
 
 ## Version history
 
+- **v1.52** 29.11.26 – echo, per song, switched per channel with the Exx
+  effect. The SPC700 driver is updated for it and stays compatible.
+  IT (Impulse Tracker) import, with samples and echo.
 - **v1.51** 03.11.26 – the interface scales to the display. View > Zoom
   (Ctrl+= / Ctrl+-) makes it bigger or smaller and saves preferences.
 - **v1.50** 03.11.26 – new editor for Windows, Linux and macOS, replacing the
@@ -91,10 +94,10 @@ snesgss project.gsm -resave <file.gsm>                  load and save again
 ## Importing
 
 The Song menu imports from XM (FastTracker 2), IT (Impulse Tracker), MIDI
-and FamiTracker text exports. An imported song is added after the last song in use, so none is
-overwritten, and importing the same file again replaces its song: XM and IT
-songs are matched by the module's own names, MIDI and FamiTracker songs are named after
-the file.
+and FamiTracker text exports. An imported song is added after the last song
+in use, so none is overwritten, and importing the same file again replaces
+its song: XM and IT songs are matched by the module's own names, MIDI and
+FamiTracker songs are named after the file.
 
 Import from XM brings in the notes, the speed and tempo, and the effects the
 driver can play: volumes and volume slides, pitch slides, portamento,
@@ -105,27 +108,21 @@ one in use, or replace the instruments of the same names, keeping their
 envelope, EQ and encoding settings. What the driver can't play (arpeggio,
 tremolo, sample offset and so on) is listed after the import.
 
-Import from IT brings in the same things from an Impulse Tracker module, as
-one song: its samples (compressed ones too), envelopes and effects, from the
-first 8 of its channels. It also brings in the echo. The song message sets
-the song's echo with these commands, each followed by its numbers:
+Import from IT does the same for an Impulse Tracker module, as one song from
+its first 8 channels, compressed samples included. It also imports echo:
+these commands in the song message set the song's, and the effects S01/S02
+(a channel's echo off/on) and S03/S04 (all channels) become E00/E01.
 
 | Command | Sets |
 |---|---|
-| EDL d | the delay, 1..15 steps of 16 ms; this is what switches the echo on |
-| EFB f | the feedback, -128..127 |
-| EVOL l r | the volume, -128..127, left and right; one number sets both |
-| EFIR c0 .. c7 | the filter's taps, -128..127; the ones left out stay 127, 0, 0... |
-| EON c .. | the channels, 1..8, that have echo when the song starts |
+| EDL d | delay, 1..15 steps of 16 ms; switches the echo on |
+| EFB f | feedback, -128..127 |
+| EVOL l r | volume left and right, -128..127; one number sets both |
+| EFIR c0 .. c7 | filter taps, -128..127; default 127, 0, 0... |
+| EON c .. | channels, 1..8, that start with echo (E01 on their first row) |
 
-The channels of EON get E01 on the song's first row. In the patterns, S01
-switches the channel's echo off and S02 on, S03 and S04 that of all channels;
-they become E00 and E01.
-
-If the samples of an XM or IT don't fit in the SPC700's memory along with the
-imported song, the largest are left out until the rest does, and the import
-says which. Their notes keep their instrument numbers, so a smaller sample
-loaded into the slot plays them.
+If an XM's or IT's samples don't fit in memory with the song, the largest
+are left out and listed. Their notes keep their instrument numbers.
 
 The Instruments menu imports an SPC bank, and the instrument editor imports
 WAV samples.
@@ -273,32 +270,24 @@ use it with 00 as value.
 | Sxx | Pan, 0 is the leftmost, 50 is the center, 99 is the rightmost positions |
 | Vxy | Vibrato, x is speed (1 slowest, 9 fastest), y is depth (1 min, 9 max) |
 | R.. | Repeat, it repeats previous section in current channel, from beginning of the section |
-| Exx | Echo for the channel from this row on, 00 switches it off and any other value on. Needs the song's echo to be set, see below |
+| Exx | Echo for the channel from this row on, 00 is off and any other value on. Needs the song's echo, see below |
 
 ### Echo
 
-The Echo button above the pattern sets the echo of the current song: its
-delay (off, or 1..15 steps of 16 ms), feedback, left and right volume and the
-8-tap filter. The SNES has one echo for all channels, so these are the
-song's.
+The Echo button above the pattern sets the current song's echo: delay (off,
+or 1..15 steps of 16 ms), feedback, left and right volume and the 8-tap
+filter. The SNES has one echo for all channels. Channels start a song
+without it; E01 switches a channel's echo on and E00 off.
 
-What gets the echo is set in the patterns, with the Exx effect. Every channel
-starts a song without echo; E01 switches a channel's echo on from its row,
-and E00 off again.
+The echo buffer takes 2048 bytes of SPC700 memory per step of delay, below
+the BRR streaming buffer, and only in a song that uses echo. The memory
+display shows it for the current song.
 
-The echo needs a buffer in the SPC700's memory, 2048 bytes for each step of
-delay. It is reserved, just below the BRR streaming buffer, only for a song
-that uses echo: other songs and projects without echo have all the memory
-they had. The memory display shows the buffer of the current song.
-
-Sound effects have no echo. The echo is switched off when music is stopped
-or new music data is loaded, and a song that uses it sets it up when it
-starts; the driver's commands and the exported data of songs without echo
-are unchanged, so the driver and data from earlier versions can be mixed
-with new ones as long as a song with echo gets the new driver. In a project
-whose songs have different delays, the echo of a song with a shorter one
-starts a moment into the song (the longest delay, at most 240 ms) the first
-time through.
+Sound effects have no echo, and it is switched off when music stops or
+loads. Songs without echo export as before, so earlier drivers and data mix
+with new ones; a song with echo needs the new driver. When a project's songs
+have different delays, a song with a shorter one starts its echo up to
+240 ms into its first pass.
 
 ## Export and use
 

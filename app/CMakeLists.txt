@@ -9,7 +9,7 @@ else()
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "${SNESGSS_MACOS_MIN}" CACHE STRING "Oldest macOS the build runs on")
 
-project(snesgss VERSION 1.51 LANGUAGES C CXX)
+project(snesgss VERSION 1.52 LANGUAGES C CXX)
 
 # This file lives in app/ with all the code it builds; the repository root
 # holds the test projects. Configure with: cmake -S app -B app/build

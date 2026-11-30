@@ -29,7 +29,7 @@ constexpr int ECHO_MAX_DELAY = 15;         // steps of 16 ms
 constexpr int ECHO_BYTES_PER_STEP = 2048;  // of echo buffer
 constexpr int ECHO_BUFFER_END = 0xf600;    // the page below the BRR streaming buffer ($f6e4)
 
-constexpr const char* VERSION_STR = "SNES GSS v1.51";
+constexpr const char* VERSION_STR = "SNES GSS v1.52";
 
 struct Instrument {
 	// 16-bit mono source PCM. Empty means the slot has no sample. When not

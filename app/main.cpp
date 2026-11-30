@@ -27,7 +27,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
 	if (gss::is_command_line(argc, argv)) return gss::run_command_line(argc, argv) == 0 ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
 
-	SDL_SetAppMetadata("SNES GSS", "1.51", "org.snesgss.editor");
+	SDL_SetAppMetadata("SNES GSS", "1.52", "org.snesgss.editor");
 
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SNES GSS", SDL_GetError(), nullptr);
