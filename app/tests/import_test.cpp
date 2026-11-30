@@ -1129,12 +1129,21 @@ static void test_it()
 	CHECK(import_it(make_it(true, message), *c, 0, true));
 	CHECK(c->instruments[0].source == ins.source && c->instruments[0].loop_end == ins.loop_end);
 
-	// no EDL, no echo; and importing again replaces the song and the instrument
+	// Importing again replaces the song and the instrument. No EDL is no
+	// echo of the module's, and no E01 for an EON; the song keeps the echo it
+	// has, as set in the editor.
+	m->songs[1].echo.feedback = 77;
 	XmImportInfo again;
 	CHECK(import_it(make_it(false, "EFB 40"), *m, song_append_slot(*m), true, nullptr, &again));
 	CHECK(again.songs_replaced == std::vector<int>{1} && again.instruments_replaced == std::vector<int>{0});
-	CHECK(m->songs[1].echo == Echo());
-	CHECK(m->songs[1].row(0).chn[0].effect == 0);  // EON is the echo's: without one, no E01
+	CHECK(m->songs[1].echo.delay == 3 && m->songs[1].echo.feedback == 77);
+	CHECK(m->songs[1].row(0).chn[0].effect == 0);
+	// a module with its own echo brings it
+	CHECK(import_it(make_it(false, message), *m, song_append_slot(*m), true));
+	CHECK(m->songs[1].echo == e);
+	// and a first import has none
+	auto fresh = std::make_unique<Module>();
+	CHECK(import_it(make_it(false, "EFB 40"), *fresh, 0, true) && fresh->songs[0].echo == Echo());
 
 	// without samples: the notes two octaves up, as an XM's
 	auto notes = std::make_unique<Module>();

@@ -1081,7 +1081,15 @@ bool store_import(Module& m, std::vector<Song>& out, const std::vector<int>& slo
 	}
 
 	// Each song was built from a cleared one (SongClear() in the original).
-	for (size_t i = 0; i < out.size(); ++i) m.songs[slots[i]] = std::move(out[i]);
+	// A song replacing one of the same name keeps that one's echo, unless the
+	// module brings its own: the echo is set in the editor, as an instrument's
+	// envelope is.
+	for (size_t i = 0; i < out.size(); ++i) {
+		Song& dst = m.songs[slots[i]];
+		const bool replaces = std::find(songs_replaced.begin(), songs_replaced.end(), slots[i]) != songs_replaced.end();
+		if (replaces && out[i].echo == Echo()) out[i].echo = dst.echo;
+		dst = std::move(out[i]);
+	}
 	std::vector<Instrument> before;  // what each imported instrument's slot held
 	for (XmSample& x : imported) {
 		// A replaced instrument gets the XM's sample, loop and volume, and
@@ -1870,6 +1878,8 @@ bool import_it(const std::string& data, Module& m, int song_cur, bool samples, s
 		}
 
 		// what the packed rows carry over from one to the next, for all 64 channels
+		if (start_row >= rows) start_row = 0;  // a Cxx past the pattern's end starts it at its first row
+
 		int mask[64] = {};
 		it::Cell last[64];
 		int next = ord + 1, next_row = 0;
