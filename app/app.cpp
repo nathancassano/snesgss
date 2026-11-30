@@ -244,9 +244,10 @@ void App::update_live()
 		return;
 	}
 
-	// The echo is set up where a song starts: with another echo, it starts
-	// again from the row that is playing.
-	if (job->to->echo() != live_.playing->echo()) {
+	// The echo is set up where a song starts: with another echo, or other
+	// channels echoing (an E effect typed in), it starts again from the row
+	// that is playing.
+	if (!job->to->same_echo(*live_.playing)) {
 		const bool following = following_;
 		const double ticks = (double)player_->frames_played() / player_->sample_rate() * UPDATE_RATE_HZ - FOLLOW_START_TICKS + follow_offset_;
 		int row = song_play_row(ed.song(), live_.start_row, ticks);

@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "song.h"
@@ -44,6 +45,8 @@ struct ChannelWalk {
 	// The DSP registers the channel writes and their values, in pairs, but for
 	// the echo enable bits: a song's echo, which its first channel sets up.
 	std::vector<uint8_t> echo;
+	// And the echo enable bits it writes, with the tick of each write.
+	std::vector<std::pair<double, int>> echo_channels;
 
 	// The tick of the driver's state: the point it reads next, less its wait.
 	// False if the state isn't one of the walk's places.
@@ -71,6 +74,10 @@ struct LiveSong {
 	bool same_as(const LiveSong& o) const;
 	// The song's echo, as ChannelWalk::echo; empty without echo.
 	const std::vector<uint8_t>& echo() const;
+	// The same echo as o, and the same channels with echo at the same times.
+	// The driver only writes the channels where they change, so a patch can't
+	// bring in another song's: the song has to start again to have them.
+	bool same_echo(const LiveSong& o) const;
 	// Where its echo buffer starts (it ends at ECHO_BUFFER_END); past the RAM
 	// a patch writes without echo.
 	int echo_buffer() const;
@@ -91,8 +98,9 @@ bool driver_idle(DriverIdle& idle);
 // and music from $0200 up and puts each channel at its place in the new song
 // at the same row. A channel that falls silent is keyed off. Sets *tick to
 // the song's time in to's timing. False, with ram unchanged, if the driver's
-// place can't be found, or if the songs' echo differs: the echo is set up
-// where a song starts playing, so the song has to be started again.
+// place can't be found, or if the songs' echo differs (see same_echo): the
+// echo is set up where a song starts playing, so the song has to be started
+// again.
 bool live_patch(uint8_t* ram, const LiveSong& from, const LiveSong& to, double* tick = nullptr);
 
 }  // namespace gss

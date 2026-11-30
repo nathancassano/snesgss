@@ -59,6 +59,8 @@ ChannelWalk walk_channel(const uint8_t* ram, int start)
 			if (reg != DSP_EON) {
 				w.echo.push_back((uint8_t)reg);
 				w.echo.push_back((uint8_t)value);
+			} else {
+				w.echo_channels.push_back({tick, value});
 			}
 		} else if (c < 149 || c == 246) {  // a wait: short, or long with two bytes
 			int wait = c;
@@ -130,6 +132,12 @@ const std::vector<uint8_t>& LiveSong::echo() const
 	return walks.empty() ? none : walks[0].echo;
 }
 
+bool LiveSong::same_echo(const LiveSong& o) const
+{
+	if (walks.empty() || o.walks.empty()) return walks.empty() == o.walks.empty();
+	return walks[0].echo == o.walks[0].echo && walks[0].echo_channels == o.walks[0].echo_channels;
+}
+
 int LiveSong::echo_buffer() const
 {
 	const std::vector<uint8_t>& e = echo();
@@ -168,7 +176,7 @@ bool driver_idle(DriverIdle& idle)
 bool live_patch(uint8_t* ram, const LiveSong& from, const LiveSong& to, double* tick)
 {
 	if (!from.valid() || !to.valid()) return false;
-	if (from.echo() != to.echo()) return false;  // set up where the song starts: it has to start again
+	if (!from.same_echo(to)) return false;  // set up where the song starts: it has to start again
 
 	// the song's time: from the first channel whose place is in its walk
 	double old_tick = 0;

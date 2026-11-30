@@ -435,6 +435,19 @@ static void test_echo_live()
 	s.echo.feedback = 10;
 	const LiveSong d = compile(c, *m, s);
 	CHECK(a.echo().empty() && !b.echo().empty() && b.echo() == b2.echo() && b.echo() != d.echo());
+	// An E effect typed in changes which channels echo, not the setup: still
+	// another echo, so the song starts again and the channels are heard. Even
+	// one that changes them for the whole song, which no row in it writes.
+	CHECK(b.same_echo(b) && !b.same_echo(b2) && !a.same_echo(b));
+	{
+		Song all = m->songs[0], none = m->songs[0];
+		all.echo.delay = none.echo.delay = 4;
+		all.row_mut(0).chn[0].effect = 'E';
+		all.row_mut(0).chn[0].value = 1;
+		const LiveSong with = compile(c, *m, all), without = compile(c, *m, none);
+		CHECK(with.echo() == without.echo() && !with.same_echo(without));
+	}
+	compile(c, *m, s);  // the image the player gets below
 	CHECK(b.echo_buffer() == ECHO_BUFFER_END - 4 * 2048);
 	for (const ChannelWalk& w : b2.walks) CHECK(w.loop_ticks == 64 * 20);
 	CHECK(b2.walks[0].sounds && !b2.walks[1].sounds);
