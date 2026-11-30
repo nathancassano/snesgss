@@ -270,6 +270,13 @@ int main(int argc, char** argv)
 	ed.move_cursor(0, 5, false);
 	CHECK(ed.type_effect('V'));
 	CHECK(s.row(0).chn[0].effect == 'V' && s.row(0).chn[0].value == 0);
+	// but echo on, 01: its 00 switches the echo off. A value already there stays.
+	ed.move_cursor(1, 5, false);
+	CHECK(ed.set_effect('E'));
+	CHECK(s.row(1).chn[0].effect == 'E' && s.row(1).chn[0].value == 1);
+	CHECK(ed.set_effect('V') && s.row(1).chn[0].value == 1);
+	CHECK(ed.set_effect(0));
+	CHECK(s.row(1).chn[0].effect == 0 && s.row(1).chn[0].value == 255);
 
 	// transpose the block, clamped to the note range
 	ed.move_cursor(0, 2, false);

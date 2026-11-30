@@ -494,7 +494,7 @@ bool SongEditor::type_effect(char letter)
 	set_undo();
 	NoteField& n = cell(row_cur, (col_cur - 2) / 5);
 	n.effect = (uint8_t)letter;
-	if (n.value == 255) n.value = 0;
+	if (n.value == 255) n.value = letter == 'E' ? 1 : 0;  // echo on: E00 is what switches it off
 	return true;
 }
 
