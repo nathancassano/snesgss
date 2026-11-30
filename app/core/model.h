@@ -5,6 +5,7 @@
 //   note        0 = empty, 1 = key off, 2..97 = C-0..B-7
 //   instrument  0 = none, 1..99
 //   effect      0 = none, otherwise an ASCII letter
+//               (not in the original: E, echo for the channel, 0 off, else on)
 //   value       0..99, 255 = empty
 //   volume      0..99, 255 = empty
 #pragma once
@@ -22,6 +23,10 @@ constexpr int CHANNELS = 8;
 
 constexpr int UPDATE_RATE_HZ = 160;  // quantization of music events in the driver
 constexpr int DEFAULT_SPEED = 20;    // UPDATE_RATE_HZ/(120/60*4), 120 BPM
+
+constexpr int ECHO_MAX_DELAY = 15;         // steps of 16 ms
+constexpr int ECHO_BYTES_PER_STEP = 2048;  // of echo buffer
+constexpr int ECHO_BUFFER_END = 0xf600;    // the page below the BRR streaming buffer ($f6e4)
 
 constexpr const char* VERSION_STR = "SNES GSS v1.51";
 
@@ -61,6 +66,34 @@ struct Instrument {
 	bool has_source() const { return !source.empty(); }
 };
 
+// A song's echo (not in the original). The DSP has one echo for all eight
+// channels: each channel sends to it or not, and its output, delayed and
+// filtered, is mixed in and fed back. The delay needs a buffer in the
+// SPC700's RAM, 2048 bytes per step, which the compiler reserves below the
+// BRR streaming buffer for a song that uses echo, and only for it.
+struct Echo {
+	int delay = 0;       // 0 = no echo, 1..15 in steps of 16 ms
+	int feedback = 60;   // -128..127, how much of the echo is echoed again
+	int volume_l = 40;   // -128..127, negative inverts the phase
+	int volume_r = 40;
+	int fir[8] = {127, 0, 0, 0, 0, 0, 0, 0};  // -128..127, the echo's filter
+	int channels = 255;  // bit n: channel n+1 sends to the echo when the song starts
+
+	bool on() const { return delay > 0; }
+	int buffer_size() const { return on() ? delay * ECHO_BYTES_PER_STEP : 0; }
+	// Where the buffer starts; it ends at ECHO_BUFFER_END.
+	int buffer_start() const { return ECHO_BUFFER_END - buffer_size(); }
+
+	bool operator==(const Echo& o) const
+	{
+		for (int i = 0; i < 8; ++i)
+			if (fir[i] != o.fir[i]) return false;
+		return delay == o.delay && feedback == o.feedback && volume_l == o.volume_l && volume_r == o.volume_r &&
+		       channels == o.channels;
+	}
+	bool operator!=(const Echo& o) const { return !(*this == o); }
+};
+
 struct NoteField {
 	uint8_t note = 0;
 	uint8_t instrument = 0;
@@ -84,6 +117,7 @@ public:
 	int loop_start = 0;
 	int measure = 4;
 	bool effect = false;  // song is a sound effect
+	Echo echo;            // unused by sound effects
 	int compiled_size = 0;  // set by the compiler, not saved
 	std::string name = "untitled";
 

@@ -456,7 +456,8 @@ void App::draw_status_bar()
 	const CompileStats& st = compiler_.stats();
 	const float s = ui_scale_;
 	const int stream = BRR_STREAM_BUFFER_SIZE;
-	const int free = 65536 - 512 - st.driver_size - st.instruments_size - st.music_size - st.effects_size - stream;
+	const int echo = st.echo_size ? st.echo_size + (65536 - stream - ECHO_BUFFER_END) : 0;
+	const int free = 65536 - 512 - st.driver_size - st.instruments_size - st.music_size - st.effects_size - stream - echo;
 
 	ImGui::AlignTextToFramePadding();
 	section_heading("SPC700 RAM");
@@ -484,6 +485,9 @@ void App::draw_status_bar()
 		}
 		const float sw = meter_w * (float)stream / 65536.0f;
 		dl->AddRectFilled(ImVec2(p.x + meter_w - sw, y), ImVec2(p.x + meter_w, y + h), theme::rgb(0x4a, 0x52, 0x66));
+		if (st.echo_size)  // the song's echo buffer, below the streaming buffer
+			dl->AddRectFilled(ImVec2(p.x + meter_w * (float)(ECHO_BUFFER_END - st.echo_size) / 65536.0f, y),
+			                  ImVec2(p.x + meter_w * (float)ECHO_BUFFER_END / 65536.0f, y + h), theme::CYAN);
 		ImGui::Dummy(ImVec2(meter_w, ImGui::GetFrameHeight()));
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Memory detail: F4");
 		ImGui::SameLine(0, 16 * s);
@@ -508,6 +512,10 @@ void App::draw_status_bar()
 	legend(theme::GREEN, t);
 	std::snprintf(t, sizeof(t), "Music %d (largest %d)", st.music_size, st.music_largest);
 	legend(theme::LILAC, t);
+	if (st.echo_size) {
+		std::snprintf(t, sizeof(t), "Echo %d", st.echo_size);
+		legend(theme::CYAN, t);
+	}
 
 	ImGui::TextColored(theme::v4(free < 0 ? theme::rgb(0xff, 0x7a, 0x6e) : theme::TEXT), "%s", free_text);
 }

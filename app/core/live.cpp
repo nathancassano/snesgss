@@ -18,6 +18,8 @@ constexpr int M_REF_LEN = 0xb8, M_REF_RET_L = 0xc0, M_REF_RET_H = 0xc8;
 constexpr int SAMPLE_ADSR_PTR = 0x208, MUSIC_DATA_PTR = 0x20c;
 // the IPL ROM can be mapped over the top of RAM: leave it alone
 constexpr int RAM_TOP = 0xffc0;
+// DSP registers a song with echo writes
+constexpr int DSP_EON = 0x4d, DSP_ESA = 0x6d;
 
 int word(const uint8_t* m, int adr) { return m[adr] | (m[(adr + 1) & 0xffff] << 8); }
 
@@ -51,7 +53,14 @@ ChannelWalk walk_channel(const uint8_t* ram, int start)
 	resume();
 	for (int guard = 0; guard < 1 << 20; ++guard) {
 		const int c = read();
-		if (c < 149 || c == 246) {  // a wait: short, or long with two bytes
+		if (c == 149) {  // a DSP register write: the echo
+			const int reg = read();
+			const int value = read();
+			if (reg != DSP_EON) {
+				w.echo.push_back((uint8_t)reg);
+				w.echo.push_back((uint8_t)value);
+			}
+		} else if (c < 149 || c == 246) {  // a wait: short, or long with two bytes
 			int wait = c;
 			if (c == 246) {
 				const int lo = read();
@@ -115,6 +124,20 @@ LiveSong::LiveSong(const uint8_t* aram, int music_end, const SongTiming& t)
 	for (int c = 0; c < CHANNELS; ++c) walks.push_back(walk_channel(aram, word(aram, music + 1 + c * 2)));
 }
 
+const std::vector<uint8_t>& LiveSong::echo() const
+{
+	static const std::vector<uint8_t> none;
+	return walks.empty() ? none : walks[0].echo;
+}
+
+int LiveSong::echo_buffer() const
+{
+	const std::vector<uint8_t>& e = echo();
+	for (size_t i = 0; i + 1 < e.size(); i += 2)
+		if (e[i] == DSP_ESA) return e[i + 1] << 8;
+	return RAM_TOP;
+}
+
 bool LiveSong::same_as(const LiveSong& o) const
 {
 	const int last = std::max(end, o.end);
@@ -145,6 +168,7 @@ bool driver_idle(DriverIdle& idle)
 bool live_patch(uint8_t* ram, const LiveSong& from, const LiveSong& to, double* tick)
 {
 	if (!from.valid() || !to.valid()) return false;
+	if (from.echo() != to.echo()) return false;  // set up where the song starts: it has to start again
 
 	// the song's time: from the first channel whose place is in its walk
 	double old_tick = 0;
@@ -169,7 +193,10 @@ bool live_patch(uint8_t* ram, const LiveSong& from, const LiveSong& to, double* 
 	for (int c = 0; c < CHANNELS; ++c)
 		if (!to.walks[(size_t)c].place_at(new_tick, places[c], waits[c])) return false;
 
-	for (int adr = DRIVER_ADDRESS; adr < RAM_TOP; ++adr) ram[adr] = to.image[(size_t)adr];
+	// the echo buffer is the DSP's: it holds the echo that is sounding
+	const int echo_buffer = to.echo_buffer();
+	for (int adr = DRIVER_ADDRESS; adr < RAM_TOP; ++adr)
+		if (adr < echo_buffer || adr >= ECHO_BUFFER_END) ram[adr] = to.image[(size_t)adr];
 	ram[D_ADSR_L] = to.image[SAMPLE_ADSR_PTR];  // the ADSR list moves with the samples
 	ram[D_ADSR_H] = to.image[SAMPLE_ADSR_PTR + 1];
 

@@ -12,7 +12,9 @@ void App::draw_info()
 {
 	const CompileStats& st = compiler_.stats();
 	const int stream = BRR_STREAM_BUFFER_SIZE;  // 64 of it is the IPL ROM
-	const int free = 65536 - 512 - st.driver_size - st.instruments_size - st.music_size - st.effects_size - stream;
+	// the echo buffer ends a little below the streaming buffer, at a page
+	const int echo = st.echo_size ? st.echo_size + (65536 - stream - ECHO_BUFFER_END) : 0;
+	const int free = 65536 - 512 - st.driver_size - st.instruments_size - st.music_size - st.effects_size - stream - echo;
 
 	ImGui::SeparatorText("Memory use");
 
@@ -63,6 +65,7 @@ void App::draw_info()
 	rect(x, width - w, face);
 	x = width - w - 1;
 	rect(x, width, face);
+	if (st.echo_size) rect((ECHO_BUFFER_END - st.echo_size) * ppb, ECHO_BUFFER_END * ppb, theme::CYAN);  // the song's echo buffer
 	dl->PushClipRect(ImVec2(o.x + x, o.y), ImVec2(o.x + width, o.y + height), true);
 	for (float hx = x - height; hx < width; hx += 6)
 		dl->AddLine(ImVec2(o.x + hx, o.y + height), ImVec2(o.x + hx + height, o.y), black);
@@ -99,6 +102,10 @@ void App::draw_info()
 	legend(lime, t);
 	std::snprintf(t, sizeof(t), "Music data: %d bytes (current), %d bytes (largest)", st.music_size, st.music_largest);
 	legend(music, t);
+	if (st.echo_size) {
+		std::snprintf(t, sizeof(t), "Echo buffer: %d bytes (current song)", st.echo_size);
+		legend(theme::CYAN, t);
+	}
 	std::snprintf(t, sizeof(t), "BRR streaming buffer: %d bytes", stream);
 	legend(face, t);
 	std::snprintf(t, sizeof(t), "Free memory: %d bytes", free);

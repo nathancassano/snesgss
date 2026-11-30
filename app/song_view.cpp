@@ -1,6 +1,7 @@
 // The pattern editor, drawn character by character like the original:
 // 97 columns per row, a blank separator line before each section marker and
 // before the song end, the view centered on the cursor row.
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -137,6 +138,90 @@ void App::draw_pattern_scrollbar(ImVec2 pos, ImVec2 size)
 	if (hovered || active) ImGui::SetTooltip("Rows %d-%d of %d", top, top + lines - 1, used + 1);
 }
 
+// The song's echo: a button showing its delay, and a popup with the settings.
+void App::draw_echo_settings(Song& song)
+{
+	Echo& e = song.echo;
+
+	ImGui::BeginDisabled(song.effect);
+	char label[48];
+	if (e.on() && !song.effect) std::snprintf(label, sizeof(label), "Echo %d ms###echo", e.delay * 16);
+	else std::snprintf(label, sizeof(label), "Echo off###echo");
+	if (ImGui::Button(label)) ImGui::OpenPopup("echo settings");
+	ImGui::EndDisabled();
+	hover_tip("Echo for this song\n\nThe effect E01 switches a channel's echo on from that row, E00 off.\n"
+	          "Sound effects have no echo.");
+
+	if (!ImGui::BeginPopup("echo settings")) return;
+
+	bool changed = false;
+	const float width = 260 * ui_scale_;
+
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::SliderInt("Delay", &e.delay, 0, ECHO_MAX_DELAY, e.delay ? "%d" : "off");
+	hover_tip("In steps of 16 ms. Each step takes 2048 bytes of the SPC700's RAM\nfrom this song's music, and only this song's.");
+	if (e.on()) ImGui::TextColored(theme::v4(theme::MUTED), "%d ms, %d bytes of RAM", e.delay * 16, e.buffer_size());
+	else ImGui::TextColored(theme::v4(theme::MUTED), "No echo, no RAM used");
+
+	ImGui::BeginDisabled(!e.on());
+
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::SliderInt("Feedback", &e.feedback, -128, 127);
+	hover_tip("How much of the echo is echoed again. Near the ends it never dies away.");
+
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::SliderInt("Volume left", &e.volume_l, -128, 127);
+	hover_tip("Negative inverts the echo, which widens it in stereo and cancels it in mono.");
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::SliderInt("Volume right", &e.volume_r, -128, 127);
+
+	// the filters of Nintendo's own driver
+	static const struct {
+		const char* name;
+		int fir[8];
+	} presets[] = {
+		{"Plain", {127, 0, 0, 0, 0, 0, 0, 0}},
+		{"High-pass", {0x58, -0x41, -0x25, -0x10, -0x02, 0x07, 0x0c, 0x0c}},
+		{"Low-pass", {0x0c, 0x21, 0x2b, 0x2b, 0x13, -0x02, -0x0d, -0x07}},
+		{"Band-pass", {0x34, 0x33, 0x00, -0x27, -0x1b, 0x01, -0x04, -0x15}},
+	};
+	const char* current = "Custom";
+	for (const auto& p : presets)
+		if (std::equal(p.fir, p.fir + 8, e.fir)) current = p.name;
+	ImGui::SetNextItemWidth(width);
+	if (ImGui::BeginCombo("Filter", current)) {
+		for (const auto& p : presets)
+			if (ImGui::Selectable(p.name, current == p.name)) {
+				std::copy(p.fir, p.fir + 8, e.fir);
+				changed = true;
+			}
+		ImGui::EndCombo();
+	}
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::DragInt4("##fir0", e.fir, 0.5f, -128, 127);
+	hover_tip("The filter's 8 taps, -128..127. Keep their sum within 127, or the echo distorts.");
+	ImGui::SetNextItemWidth(width);
+	changed |= ImGui::DragInt4("##fir4", e.fir + 4, 0.5f, -128, 127);
+	for (int& tap : e.fir) tap = std::clamp(tap, -128, 127);
+
+	ImGui::TextUnformatted("Channels with echo when the song starts");
+	for (int chn = 0; chn < CHANNELS; ++chn) {
+		if (chn) ImGui::SameLine();
+		bool on = (e.channels >> chn) & 1;
+		char id[8];
+		std::snprintf(id, sizeof(id), "%d", chn + 1);
+		if (ImGui::Checkbox(id, &on)) {
+			e.channels = on ? e.channels | (1 << chn) : e.channels & ~(1 << chn);
+			changed = true;
+		}
+	}
+
+	ImGui::EndDisabled();
+
+	if (changed) mark_dirty();
+	ImGui::EndPopup();
+}
+
 void App::draw_song_view()
 {
 	SongEditor& ed = *editor_;
@@ -162,6 +247,9 @@ void App::draw_song_view()
 			mark_dirty();
 		}
 		hover_tip("Mark the song as a sound effect\n\nSound effects use channel 1 only.");
+
+		ImGui::SameLine(0, 16);
+		draw_echo_settings(song);
 
 		if (song.effect && !effect_channel_check(song))  // flagged before this rule, e.g. an older project
 			ImGui::TextColored(theme::v4(theme::MUTED), "Channels 2-8 are locked for sound effects. Untick Sound effect to edit them.");

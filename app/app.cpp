@@ -244,6 +244,23 @@ void App::update_live()
 		return;
 	}
 
+	// The echo is set up where a song starts: with another echo, it starts
+	// again from the row that is playing.
+	if (job->to->echo() != live_.playing->echo()) {
+		const bool following = following_;
+		const double ticks = (double)player_->frames_played() / player_->sample_rate() * UPDATE_RATE_HZ - FOLLOW_START_TICKS + follow_offset_;
+		int row = song_play_row(ed.song(), live_.start_row, ticks);
+		if (row >= ed.song().length) row = 0;
+		const int cursor = ed.row_cur;
+		ed.row_cur = row;  // the row a followed cursor is on now
+		play_current_song(row, live_.use_mute);
+		if (!following) {
+			ed.row_cur = cursor;
+			following_ = false;
+		}
+		return;
+	}
+
 	// the audio thread moves the driver at its next frame boundary
 	live_.job = job;
 	const std::shared_ptr<const LiveSong> from = live_.playing;

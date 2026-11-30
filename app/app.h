@@ -160,6 +160,7 @@ private:
 	// it can be moved onto a later compile; the result as a LiveSong.
 	bool compile_preview(Song& s, int start_row, bool mute, int one_sample, std::string* error);
 	std::shared_ptr<const LiveSong> live_song(const Song& s, int start_row) const;
+	void draw_echo_settings(Song& song);
 	DriverIdle idle_;  // where the driver waits for its next frame
 	ImFont* ui_font_ = nullptr;
 	ImFont* pattern_font_ = nullptr;

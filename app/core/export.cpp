@@ -110,7 +110,10 @@ bool export_all(Module& m, Compiler& c, std::vector<OutputFile>& files, std::str
 
 		const int size = c.song_compile(s, 0, c.stats().mem_top, false);
 		if (size < 0) {
-			if (error) *error = "SPC700 memory overflow, too much music data in \"" + s.name + "\"";
+			if (error) {
+				*error = "SPC700 memory overflow, too much music data in \"" + s.name + "\"";
+				if (s.echo.on()) *error += " for its echo buffer of " + std::to_string(s.echo.buffer_size()) + " bytes";
+			}
 			return false;
 		}
 

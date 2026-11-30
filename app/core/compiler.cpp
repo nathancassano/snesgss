@@ -11,6 +11,32 @@ namespace {
 constexpr int KEYOFF_GAP_DURATION = 2;  // frames between keyoff and keyon, prevents clicks
 constexpr int MAX_SHORT_WAIT = 148;     // longest one-byte delay
 constexpr int CHN_LIMIT = 65536;
+
+constexpr int CMD_DSP_REGISTER = 149;  // then the register and the value
+
+// DSP registers the echo uses
+constexpr int DSP_EVOLL = 0x2c, DSP_EVOLR = 0x3c, DSP_FLG = 0x6c, DSP_EFB = 0x0d, DSP_EON = 0x4d, DSP_ESA = 0x6d,
+              DSP_EDL = 0x7d, DSP_C0 = 0x0f;
+constexpr int FLG_ECHO_OFF = 0x20;  // the DSP doesn't write the echo buffer
+
+// An echo delay in driver ticks, rounded up: a step is 16 ms, a tick 6.25.
+int echo_ticks(int delay) { return (delay * 64 + 24) / 25; }
+
+// The rows the compiler plays and where they loop. With the loop markers in
+// their default positions, the loop is the row after the last non-empty one,
+// so the song seems not to loop.
+void song_bounds(const Song& s, int& length, int& loop_start)
+{
+	length = s.length;
+	loop_start = s.loop_start;
+
+	if (!loop_start && length == MAX_ROWS - 1) {
+		length = song_find_last_row(s) + 2;
+		loop_start = length - 1;
+	}
+
+	if (length > MAX_ROWS) length = MAX_ROWS;
+}
 }  // namespace
 
 Compiler::Compiler()
@@ -148,28 +174,93 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 
 	play_adr = 0;
 
-	int length = s.length;
-	int loop_start = s.loop_start;
-
-	// With the loop markers in their default positions, loop on the row after
-	// the last non-empty one, so the song seems not to loop.
-	if (!loop_start && length == MAX_ROWS - 1) {
-		length = song_find_last_row(s) + 2;
-		loop_start = length - 1;
-	}
-
-	if (length > MAX_ROWS) length = MAX_ROWS;
+	int length, loop_start;
+	song_bounds(s, length, loop_start);
 
 	auto emit = [&](int byte) {
 		if (adr < CHN_LIMIT) chn_mem_[adr++] = (uint8_t)byte;
 		else overflow_ = true;
 	};
 
+	// Echo (not in the original). The driver has no echo code beyond a
+	// command that writes a DSP register, so the song's first channel carries
+	// the echo: its setup where the song starts, and the echo enable bits of
+	// all channels whenever an E effect changes them.
+	//
+	// The setup has to keep two things from happening. The buffer holds
+	// whatever was in RAM, so the echo is silent and has no feedback until it
+	// has been written once round. And the DSP only takes a new delay when it
+	// reaches the end of the old one, writing by the old length until then:
+	// past the end of a shorter buffer, over the driver's own variables. So a
+	// song with a shorter delay than another in the module leaves the echo
+	// off for that longest delay first (the driver switches the echo off when
+	// music stops or loads, and it stays readable but unwritten).
+	const bool echo_song = echo_carrier_ >= 0;
+	const bool carrier = chn == echo_carrier_;
+	struct EchoEvent {
+		int tick;  // after the start row
+		int count;
+		int reg[3], value[3];
+	};
+	EchoEvent events[2];
+	int events_all = 0, events_done = 0;
+	int tick = 0;  // since the start row; only counted while events wait
+
+	auto dsp = [&](int reg, int value) {
+		emit(CMD_DSP_REGISTER);
+		emit(reg);
+		emit(value);
+	};
+	auto run = [&](const EchoEvent& e) {
+		for (int i = 0; i < e.count; ++i) dsp(e.reg[i], e.value[i]);
+	};
+	// a delay, with the echo events that fall in it
+	auto wait = [&](int delay) {
+		while (delay > 0 && events_done < events_all && events[events_done].tick - tick <= delay) {
+			const int before = events[events_done].tick - tick;
+			adr = delay_compile(adr, before);
+			tick += before;
+			delay -= before;
+			run(events[events_done++]);
+		}
+		adr = delay_compile(adr, delay);
+		if (delay > 0) tick += delay;
+	};
+	auto echo_setup = [&](int row) {
+		const Echo& e = s.echo;
+		auto registers = [&] {
+			dsp(DSP_EDL, e.delay);
+			dsp(DSP_ESA, e.buffer_start() >> 8);
+			for (int i = 0; i < 8; ++i) dsp(DSP_C0 + i * 16, e.fir[i]);
+			dsp(DSP_EON, eon_[row]);
+		};
+		const EchoEvent sound = {0, 3, {DSP_EFB, DSP_EVOLL, DSP_EVOLR}, {e.feedback, e.volume_l, e.volume_r}};
+
+		if (row) {  // starting mid-song, in the editor: its buffer is clear, and the loop passes here again
+			registers();
+			run(sound);
+			dsp(DSP_FLG, 0);
+			return;
+		}
+
+		const int hold = e.delay < echo_longest_ ? echo_ticks(echo_longest_) : 0;
+		dsp(DSP_EVOLL, 0);
+		dsp(DSP_EVOLR, 0);
+		dsp(DSP_EFB, 0);
+		if (hold) dsp(DSP_FLG, FLG_ECHO_OFF);
+		registers();
+		if (hold) events[events_all++] = {hold, 1, {DSP_FLG}, {0}};
+		else dsp(DSP_FLG, 0);
+		events[events_all] = sound;
+		events[events_all++].tick = hold + echo_ticks(e.delay);
+		tick = 0;
+	};
+
 	for (int row = 0; row < length; ++row) {
 		bool change = false;
 
 		if (row == loop_start || row == start_row) {  // break ongoing delays at the start and loop points
-			adr = delay_compile(adr, speed_acc);
+			wait(speed_acc);
 			speed_acc = 0;
 		}
 
@@ -179,9 +270,15 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 				ins_change = ins_last;
 				change = true;
 			}
+			if (carrier) echo_setup(row);  // before the loop point: once
 		}
 
 		if (row == loop_start) loop_adr = adr;
+
+		// the channels that echo change here, or differ where the loop comes from
+		const bool eon_write = carrier && ((row == loop_start && eon_[row] != eon_[length - 1]) ||
+		                                   (row > 0 && row != start_row && eon_[row] != eon_[row - 1]));
+		if (eon_write) change = true;
 
 		const Row& r = s.row(row);
 		if (r.speed) speed = r.speed;
@@ -193,7 +290,7 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 			ins_last = ins_change;
 		}
 
-		if (n.effect && n.value != 255) {
+		if (n.effect && n.value != 255 && !(echo_song && n.effect == 'E')) {  // E is in eon_
 			effect = n.effect;
 			value = n.value;
 			change = true;
@@ -218,8 +315,10 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 				insert_gap = false;
 			}
 
-			adr = delay_compile(adr, speed_acc);
+			wait(speed_acc);
 			speed_acc = 0;
+
+			if (eon_write && n.note < 2) dsp(DSP_EON, eon_[row]);
 
 			if (n.note == 1) {
 				emit(245);  // keyoff
@@ -269,9 +368,11 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 			if (n.note > 1) {
 				if (new_note_keyoff) {
 					emit(245);
-					adr = delay_compile(adr, KEYOFF_GAP_DURATION);
+					wait(KEYOFF_GAP_DURATION);
 					key_is_on = false;
 				}
+
+				if (eon_write) dsp(DSP_EON, eon_[row]);  // with the note, after the gap
 
 				if (ins_change) {
 					emit(254);
@@ -303,12 +404,14 @@ int Compiler::channel_compile(const Song& s, int chn, int start_row, int compile
 	// a new note at the loop point: keyoff with a gap at the end of the channel prevents a click
 	if (n.note > 1) speed_acc -= KEYOFF_GAP_DURATION;
 
-	adr = delay_compile(adr, speed_acc);
+	wait(speed_acc);
 
 	if (n.note > 1) {
 		emit(245);
-		adr = delay_compile(adr, KEYOFF_GAP_DURATION);
+		wait(KEYOFF_GAP_DURATION);
 	}
+
+	while (events_done < events_all) run(events[events_done++]);  // a song shorter than its echo's setup
 
 	play_adr += compile_adr;
 	loop_adr += compile_adr;
@@ -400,6 +503,7 @@ int Compiler::channel_compress(int compile_adr, int& play_adr, int loop_adr, int
 
 		int len;
 		switch (chn_mem_[src_ptr]) {
+		case CMD_DSP_REGISTER: len = 3; break;
 		case 247:
 		case 248:
 		case 249:
@@ -523,6 +627,39 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 		}
 	}
 
+	// echo: the first channel carries it, and each row's echo enable bits
+	// come from the E effects of all channels. The driver plays the compiled
+	// channels on the DSP's first ones, in order.
+	const bool echo = !s.effect && s.echo.on() && channels_all > 0;
+	echo_carrier_ = -1;
+	eon_.clear();
+
+	if (echo) {
+		int length, loop_start;
+		song_bounds(s, length, loop_start);
+		if (length < 1) length = 1;
+		eon_.assign((size_t)length, 0);
+
+		int bit[CHANNELS];
+		bool on[CHANNELS];
+		int voice = 0;
+		for (int chn = 0; chn < CHANNELS; ++chn) {
+			bit[chn] = active[chn] ? 1 << voice++ : 0;
+			on[chn] = (s.echo.channels >> chn) & 1;
+			if (active[chn] && echo_carrier_ < 0) echo_carrier_ = chn;
+		}
+
+		for (int row = 0; row < length; ++row) {
+			int mask = 0;
+			for (int chn = 0; chn < CHANNELS; ++chn) {
+				const NoteField& n = s.row(row).chn[chn];
+				if (n.effect == 'E' && n.value != 255) on[chn] = n.value != 0;
+				if (on[chn]) mask |= bit[chn];
+			}
+			eon_[(size_t)row] = (uint8_t)mask;
+		}
+	}
+
 	if (start_adr < 0 || start_adr + 1 + channels_all * 2 > 65536) return -1;
 
 	int adr = start_adr + 1 + channels_all * 2;
@@ -543,6 +680,8 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 
 		adr += chn_size;
 	}
+
+	if (echo && adr > s.echo.buffer_start()) return -1;  // the music runs into its echo buffer
 
 	mem_[start_adr] = (uint8_t)channels_all;
 
@@ -585,6 +724,9 @@ bool Compiler::spc_compile(Module& m, Song& s, int start_row, bool mute, bool ef
 
 	stats_.music_size = 0;
 	stats_.effects_size = 0;
+	stats_.echo_size = 0;
+
+	echo_scan(m);
 
 	std::memcpy(&mem_[code_adr], spc700_data + header_size, spc700_size - header_size);
 
@@ -618,11 +760,22 @@ bool Compiler::spc_compile(Module& m, Song& s, int start_row, bool mute, bool ef
 
 	const int music_adr = effects_adr + stats_.effects_size;
 
+	const bool echo = !s.effect && s.echo.on();
+
 	stats_.music_size = song_compile(s, start_row, music_adr, mute);
 	if (stats_.music_size < 0) {
 		stats_.music_size = 0;
-		if (error) *error = "SPC700 memory overflow, too much music data";
+		if (error) {
+			*error = "SPC700 memory overflow, too much music data";
+			if (echo) *error += " for its echo buffer of " + std::to_string(s.echo.buffer_size()) + " bytes";
+		}
 		return false;
+	}
+
+	if (echo && stats_.music_size > 0) {
+		// The buffer starts clear: this RAM may hold what was compiled before.
+		stats_.echo_size = s.echo.buffer_size();
+		std::memset(&mem_[s.echo.buffer_start()], 0, (size_t)stats_.echo_size);
 	}
 
 	if (!effects) {  // preview: skip the bra mainLoopInit, run the preinitialized driver
@@ -653,9 +806,17 @@ bool Compiler::spc_compile(Module& m, Song& s, int start_row, bool mute, bool ef
 	return true;
 }
 
+void Compiler::echo_scan(const Module& m)
+{
+	echo_longest_ = 0;
+	for (const Song& s : m.songs)
+		if (!s.effect && s.echo.on() && s.echo.delay > echo_longest_ && !song_is_empty(s)) echo_longest_ = s.echo.delay;
+}
+
 void Compiler::compile_all_songs(Module& m)
 {
 	stats_.music_largest = 0;
+	echo_scan(m);
 
 	for (Song& s : m.songs) {
 		if (song_is_empty(s)) continue;

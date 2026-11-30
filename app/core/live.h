@@ -41,6 +41,9 @@ struct ChannelWalk {
 	int loop_point = 0;     // the first point of the part that repeats
 	double loop_ticks = 0;  // its length; 0 if the walk found no loop
 	bool sounds = false;    // the channel plays a note somewhere
+	// The DSP registers the channel writes and their values, in pairs, but for
+	// the echo enable bits: a song's echo, which its first channel sets up.
+	std::vector<uint8_t> echo;
 
 	// The tick of the driver's state: the point it reads next, less its wait.
 	// False if the state isn't one of the walk's places.
@@ -66,6 +69,11 @@ struct LiveSong {
 	bool valid() const { return timing.valid() && walks.size() == CHANNELS; }
 	// Plays the same as o: the same code, samples and music.
 	bool same_as(const LiveSong& o) const;
+	// The song's echo, as ChannelWalk::echo; empty without echo.
+	const std::vector<uint8_t>& echo() const;
+	// Where its echo buffer starts (it ends at ECHO_BUFFER_END); past the RAM
+	// a patch writes without echo.
+	int echo_buffer() const;
 };
 
 // Where the driver waits for its next frame (tick): its main loop and the
@@ -83,7 +91,8 @@ bool driver_idle(DriverIdle& idle);
 // and music from $0200 up and puts each channel at its place in the new song
 // at the same row. A channel that falls silent is keyed off. Sets *tick to
 // the song's time in to's timing. False, with ram unchanged, if the driver's
-// place can't be found.
+// place can't be found, or if the songs' echo differs: the echo is set up
+// where a song starts playing, so the song has to be started again.
 bool live_patch(uint8_t* ram, const LiveSong& from, const LiveSong& to, double* tick = nullptr);
 
 }  // namespace gss

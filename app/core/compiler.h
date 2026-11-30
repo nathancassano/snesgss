@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "brr.h"
 #include "model.h"
@@ -28,6 +29,7 @@ struct CompileStats {
 	int mem_top = 0;  // first address after effects; music loads here
 	int instruments_count = 0;
 	int driver_size = 0;  // code size in ARAM, without the 2-byte header
+	int echo_size = 0;    // the song's echo buffer, ending at ECHO_BUFFER_END; 0 without echo
 };
 
 class Compiler {
@@ -52,7 +54,12 @@ public:
 	bool spc_compile(Module& m, Song& s, int start_row, bool mute, bool effects, int one_sample, std::string* error = nullptr);
 
 	// Compiles a song at start_adr into ARAM. Returns its size; sets
-	// s.compiled_size. -1 if it does not fit.
+	// s.compiled_size. -1 if it does not fit: in 64K, or, for a song with
+	// echo, below its echo buffer.
+	//
+	// A song with echo sets the echo up in its first channel's data (see
+	// channel_compile). How it does depends on the longest echo delay in the
+	// module spc_compile() or compile_all_songs() last saw.
 	int song_compile(Song& s, int start_row, int start_adr, bool mute);
 
 	// Compiles every non-empty song at stats().mem_top to measure sizes.
@@ -71,6 +78,7 @@ private:
 	int channel_compress(int compile_adr, int& play_adr, int loop_adr, int src_size, int ref_max);
 	void channel_compress_flush(int compile_adr);
 	int delay_compile(int adr, int delay);
+	void echo_scan(const Module& m);
 
 	uint8_t mem_[65536];
 	uint8_t spc_[SPC_FILE_SIZE];
@@ -87,6 +95,11 @@ private:
 	bool update_samples_ = true;
 	BrrEncoder encoder_;
 	Song work_;
+
+	// echo of the song being compiled
+	int echo_carrier_ = -1;      // the channel whose data sets the echo registers, -1 without echo
+	std::vector<uint8_t> eon_;   // the DSP's echo enable bits, row by row
+	int echo_longest_ = 0;       // the longest echo delay of the module's songs
 	CompileStats stats_;
 };
 

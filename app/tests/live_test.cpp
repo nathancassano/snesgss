@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "compiler.h"
+#include "gsm_io.h"
 #include "live.h"
 #include "song.h"
 #include "spc_player.h"
@@ -154,7 +155,7 @@ static void test_walk()
 	CHECK(t == 250);
 
 	CHECK(IDLE.loop_lo == 0x022a && IDLE.loop_hi == 0x024d);  // mainLoop up to the frame's update calls
-	CHECK(IDLE.sub_lo == 0x0714 && IDLE.sub_hi == 0x0728);    // updateBRRStreamerPos
+	CHECK(IDLE.sub_lo == 0x0721 && IDLE.sub_hi == 0x0735);    // updateBRRStreamerPos
 }
 
 static void test_live_patch()
@@ -229,10 +230,164 @@ static void test_live_patch()
 	CHECK(keyed_off);
 }
 
+// Echo: the song's first channel sets the DSP up, the DSP writes the echo
+// into the reserved buffer and nowhere else, and the echo is heard.
+struct EchoRun {
+	bool ok = false;
+	bool buffer_written = false;  // the echo buffer holds sound
+	bool ram_intact = false;      // nothing else changed, from the driver up to the streaming buffers
+	double tail = 0;              // level after the notes have died away
+};
+
+static EchoRun run_echo(Module& m, Song& s, int start_row = 0)
+{
+	EchoRun r;
+	Compiler c;
+	std::string error;
+	r.ok = c.spc_compile(m, s, start_row, false, false, -1, &error);
+	if (!r.ok) return r;
+	std::vector<uint8_t> image(c.aram(), c.aram() + 65536);
+
+	SpcPlayer p(RATE);
+	CHECK(p.play(c.spc_image(), SPC_FILE_SIZE));
+	render(p, RATE);  // a second: the 80 ticks of notes, and their echo
+	std::vector<int16_t> buf(2048);
+	p.render(buf.data(), 1024);
+	r.tail = rms(buf);
+
+	const int lo = s.echo.on() ? s.echo.buffer_start() : ECHO_BUFFER_END;
+	CHECK(queued_patch(p, [&](uint8_t* ram, long long) {
+		r.ram_intact = true;
+		for (int adr = 0x200; adr < 0xf6e4; ++adr) {  // up to the streaming buffers, which the driver clears
+			if (adr >= lo && adr < ECHO_BUFFER_END) r.buffer_written = r.buffer_written || ram[adr] != 0;
+			else if (ram[adr] != image[(size_t)adr]) r.ram_intact = false;
+		}
+	}));
+	return r;
+}
+
+static void test_echo()
+{
+	auto m = std::make_unique<Module>();
+	make_module(*m);
+	Song& s = m->songs[0];
+	for (int row = 4; row < 64; ++row) s.row_mut(row).chn[0] = NoteField{};  // one note, rows 0 to 3: the echo is what remains
+	s.row_mut(4).chn[0].note = 1;
+
+	// without echo: silence after the note, nothing reserved or written
+	const EchoRun dry = run_echo(*m, s);
+	CHECK(dry.ok && !dry.buffer_written && dry.ram_intact);
+	{
+		Compiler c;
+		CHECK(c.spc_compile(*m, s, 0, false, false, -1) && c.stats().echo_size == 0);
+	}
+
+	s.echo.delay = 5;
+	s.echo.feedback = 100;
+	s.echo.volume_l = s.echo.volume_r = 100;
+	const EchoRun wet = run_echo(*m, s);
+	CHECK(wet.ok && wet.buffer_written && wet.ram_intact);
+	CHECK(wet.tail > dry.tail + 20);
+	{
+		Compiler c;
+		CHECK(c.spc_compile(*m, s, 0, false, false, -1) && c.stats().echo_size == 5 * 2048);
+		// set up before the loop point: once, not every time round
+		const LiveSong live(c.aram(), c.stats().mem_top + c.stats().music_size, SongTiming(s, 0));
+		CHECK(!c.all_channels && walk_channel(c.aram(), c.aram()[c.stats().mem_top + 1] | (c.aram()[c.stats().mem_top + 2] << 8)).echo.size() >= 2 * 14);
+	}
+
+	// started mid-song, as the editor does
+	const EchoRun mid = run_echo(*m, s, 2);
+	CHECK(mid.ok && mid.ram_intact);
+
+	// E00 takes the channel out of the echo: its buffer stays silent
+	s.row_mut(0).chn[0].effect = 'E';
+	s.row_mut(0).chn[0].value = 0;
+	const EchoRun off = run_echo(*m, s);
+	CHECK(off.ok && !off.buffer_written && off.ram_intact);
+	// and E01 on a later row puts it back, though the song starts without
+	s.echo.channels = 0;
+	s.row_mut(0).chn[0].value = 255;
+	s.row_mut(0).chn[0].effect = 0;
+	s.row_mut(1).chn[0].effect = 'E';
+	s.row_mut(1).chn[0].value = 1;
+	const EchoRun later = run_echo(*m, s);
+	CHECK(later.ok && later.buffer_written && later.ram_intact);
+	s.row_mut(1).chn[0] = NoteField{};
+	s.echo.channels = 255;
+
+	// another song with a longer delay: this one waits before it writes, and still echoes
+	Song& longer = m->songs[1];
+	longer = s;
+	longer.echo.delay = 15;
+	const EchoRun held = run_echo(*m, s);
+	CHECK(held.ok && held.buffer_written && held.ram_intact && held.tail > dry.tail + 20);
+	const EchoRun big = run_echo(*m, longer);
+	CHECK(big.ok && big.buffer_written && big.ram_intact);
+
+	// music that reaches the echo buffer doesn't compile
+	{
+		Compiler c;
+		c.spc_compile(*m, longer, 0, false, false, -1);
+		CHECK(c.song_compile(longer, 0, longer.echo.buffer_start() - 8, false) < 0);
+		CHECK(c.song_compile(longer, 0, longer.echo.buffer_start() - 4096, false) > 0);
+	}
+
+	// sound effects have no echo
+	longer.effect = true;
+	CHECK(run_echo(*m, longer).ok);
+	{
+		Compiler c;
+		CHECK(c.spc_compile(*m, longer, 0, false, false, -1) && c.stats().echo_size == 0);
+	}
+
+	// the project file keeps the echo, and has no line for a song without
+	Module back;
+	const std::string text = format_module(*m);
+	CHECK(parse_module(text.data(), text.size(), back));
+	CHECK(back.songs[0].echo == s.echo && back.songs[1].echo == longer.echo && back.songs[2].echo == Echo());
+	CHECK(text.find("Song0Echo=5,100,100,100,255,127,0,0,0,0,0,0,0") != std::string::npos);
+	CHECK(text.find("Song2Echo=") == std::string::npos);
+}
+
+// An echo change can't be patched in: the song has to start again.
+static void test_echo_live()
+{
+	auto m = std::make_unique<Module>();
+	make_module(*m);
+	Compiler c;
+	Song s = m->songs[0];
+	const LiveSong a = compile(c, *m, s);
+	s.echo.delay = 4;
+	const LiveSong b = compile(c, *m, s);
+	s.row_mut(8).chn[0].effect = 'E';  // which channels echo isn't the setup
+	s.row_mut(8).chn[0].value = 0;
+	const LiveSong b2 = compile(c, *m, s);
+	s.echo.feedback = 10;
+	const LiveSong d = compile(c, *m, s);
+	CHECK(a.echo().empty() && !b.echo().empty() && b.echo() == b2.echo() && b.echo() != d.echo());
+	CHECK(b.echo_buffer() == ECHO_BUFFER_END - 4 * 2048);
+	for (const ChannelWalk& w : b2.walks) CHECK(w.loop_ticks == 64 * 20);
+	CHECK(b2.walks[0].sounds && !b2.walks[1].sounds);
+
+	SpcPlayer p(RATE);
+	CHECK(p.play(c.spc_image(), SPC_FILE_SIZE));
+	render(p, 4000);
+	bool refused = false, moved = false;
+	CHECK(queued_patch(p, [&](uint8_t* ram, long long) {
+		refused = !live_patch(ram, d, a) && !live_patch(ram, d, b);
+		ram[b2.echo_buffer()] = 0x5a;  // the DSP's: a patch leaves it
+		moved = live_patch(ram, d, d) && ram[b2.echo_buffer()] == 0x5a;
+	}));
+	CHECK(refused && moved);
+}
+
 int main()
 {
 	test_walk();
 	test_live_patch();
+	test_echo();
+	test_echo_live();
 	if (failures) {
 		std::printf("live_test: %d check(s) failed\n", failures);
 		return 1;

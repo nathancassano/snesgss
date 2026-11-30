@@ -117,6 +117,47 @@ int parse_num_len(const char* text, int len, int def)
 	return num;
 }
 
+// A song's echo (not in the original), one line, written only for a song
+// whose echo isn't the default:
+//   SongNEcho=delay,feedback,volume left,volume right,channels,8 filter taps
+constexpr const char* ECHO_TAG = "Echo=";
+
+Echo parse_echo(const std::string& text)
+{
+	int v[13] = {0, 60, 40, 40, 255, 127, 0, 0, 0, 0, 0, 0, 0};
+	const Echo defaults;
+	v[1] = defaults.feedback;
+	v[2] = defaults.volume_l;
+	v[3] = defaults.volume_r;
+
+	size_t pos = 0;
+	for (int i = 0; i < 13 && pos < text.size(); ++i) {
+		int n = 0, sign = 1;
+		bool digits = false;
+		if (text[pos] == '-') {
+			sign = -1;
+			++pos;
+		}
+		for (; pos < text.size() && text[pos] >= '0' && text[pos] <= '9'; ++pos) {
+			if (n < 100000) n = n * 10 + (text[pos] - '0');
+			digits = true;
+		}
+		if (digits) v[i] = n * sign;
+		if (pos >= text.size() || text[pos] != ',') break;
+		++pos;
+	}
+
+	auto clamp = [](int n, int lo, int hi) { return n < lo ? lo : (n > hi ? hi : n); };
+	Echo e;
+	e.delay = clamp(v[0], 0, ECHO_MAX_DELAY);
+	e.feedback = clamp(v[1], -128, 127);
+	e.volume_l = clamp(v[2], -128, 127);
+	e.volume_r = clamp(v[3], -128, 127);
+	e.channels = clamp(v[4], 0, 255);
+	for (int i = 0; i < 8; ++i) e.fir[i] = clamp(v[5 + i], -128, 127);
+	return e;
+}
+
 void parse_instrument_data(GssParser& p, int id, Instrument& ins)
 {
 	const std::string n = "Instrument" + std::to_string(id);
@@ -238,6 +279,15 @@ bool parse_module(const char* data, size_t size, Module& out)
 		s.effect = p.load_int(n + "Effect=") != 0;
 	}
 
+	// One search of the text tells a project without echo, the usual case,
+	// from one where each song's line is worth looking for.
+	if (p.find_tag(ECHO_TAG) >= 0) {
+		for (int song = 0; song < MAX_SONGS; ++song) {
+			const std::string tag = "Song" + std::to_string(song) + ECHO_TAG;
+			if (p.find_tag(tag) >= 0) m.songs[song].echo = parse_echo(p.load_str(tag));
+		}
+	}
+
 	for (int song = 0; song < MAX_SONGS; ++song) {
 		int ptr = p.find_tag("[Song" + std::to_string(song) + "]");
 		if (ptr < 0) continue;
@@ -341,6 +391,12 @@ std::string format_module(const Module& m)
 		w.printf("Song%iLoopStart=%i\n", song, s.loop_start);
 		w.printf("Song%iMeasure=%i\n\n", song, s.measure);
 		w.printf("Song%iEffect=%i\n\n", song, s.effect ? 1 : 0);
+		if (s.echo != Echo()) {
+			const Echo& e = s.echo;
+			w.printf("Song%i%s%i,%i,%i,%i,%i", song, ECHO_TAG, e.delay, e.feedback, e.volume_l, e.volume_r, e.channels);
+			for (int tap : e.fir) w.printf(",%i", tap);
+			w.printf("\n\n");
+		}
 	}
 
 	for (int song = 0; song < MAX_SONGS; ++song) {

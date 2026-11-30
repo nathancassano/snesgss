@@ -251,6 +251,28 @@ use it with 00 as value.
 | Sxx | Pan, 0 is the leftmost, 50 is the center, 99 is the rightmost positions |
 | Vxy | Vibrato, x is speed (1 slowest, 9 fastest), y is depth (1 min, 9 max) |
 | R.. | Repeat, it repeats previous section in current channel, from beginning of the section |
+| Exx | Echo for the channel, 00 switches it off and any other value on. Needs the song's echo to be set, see below |
+
+### Echo
+
+The Echo button above the pattern sets the echo of the current song: its
+delay (off, or 1..15 steps of 16 ms), feedback, left and right volume, the
+8-tap filter, and which channels have echo when the song starts. The Exx
+effect switches a channel's echo on and off from there.
+
+The echo needs a buffer in the SPC700's memory, 2048 bytes for each step of
+delay. It is reserved, just below the BRR streaming buffer, only for a song
+that uses echo: other songs and projects without echo have all the memory
+they had. The memory display shows the buffer of the current song.
+
+Sound effects have no echo. The echo is switched off when music is stopped
+or new music data is loaded, and a song that uses it sets it up when it
+starts; the driver's commands and the exported data of songs without echo
+are unchanged, so the driver and data from earlier versions can be mixed
+with new ones as long as a song with echo gets the new driver. In a project
+whose songs have different delays, the echo of a song with a shorter one
+starts a moment into the song (the longest delay, at most 240 ms) the first
+time through.
 
 ## Export and use
 
@@ -325,7 +347,8 @@ Series of bytes interpreted as follows:
 
 ```
   0..148       short delay
-149..244       note in semitones (C-1..B-8)
+     149,R,V   write the value V to the DSP register R, used to set up the echo
+150..244       note in semitones (C-1..B-8)
      245       keyoff
      246,L,H   long delay, followed with two bytes of the delay duration, up to 65535
 247..253       song effects:

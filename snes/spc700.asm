@@ -11,6 +11,8 @@ define UPDATE_RATE_HZ = 160		//quantization of music events
 //        $nnnn adsr data list
 //        $nnnn sound effects data
 //        $nnnn music data
+//        $xx00 echo buffer, only when the song uses echo: 2048 bytes per 16 ms
+//              of delay, ending at $f600, set up by the music data itself
 //		  $nnnn BRR streamer buffer
 
 
@@ -383,6 +385,8 @@ loop:
 	jsr bufKeyOffApply
 	jsr bufKeyOnApply
 
+	jsr echoOff				//sound effects that play later get no echo
+
 	jmp commandDone
 
 }
@@ -451,6 +455,7 @@ cmdLoad:
 	jsr setReady
 
 	jsr streamStop			//stop BRR streaming to prevent glitches after loading
+	jsr echoOff				//the echo buffer may be where the new data goes
 
 	ldx #0
 	stx {D_KON}
@@ -622,9 +627,7 @@ streamStop:
 	lda #$c0
 	sta {DATA}
 
-	jsr updateAllChannelsVolume
-
-	rts
+	jmp updateAllChannelsVolume
 
 
 
@@ -771,12 +774,7 @@ loop:
 	phy
 	jsr startChannel
 	
-	lda {D_VOL}				//apply effect volume
-	cmp #127
-	bcc noClip
-
-noClip:
-
+	lda {D_VOL}				//apply effect volume, not clipped (a compare here did nothing)
 	asl
 	sta {D_CHNVOL},x
 
@@ -881,9 +879,7 @@ skipChannel:
 
 	jsr bufKeyOffApply
 	jsr bufApply
-	jsr bufKeyOnApply
-
-	rts
+	jmp bufKeyOnApply
 
 }
 
@@ -1110,6 +1106,19 @@ wait1:
 	rts
 
 
+//write a DSP register directly: the compiler uses it to set up the echo
+//(buffer, delay, feedback, filter, volume) and to switch it on per channel
+
+setDSPRegister:
+
+	jsr readChannelByte		//register
+	sta {ADDR}
+	jsr readChannelByte		//value
+	sta {DATA}
+
+	bra readLoop
+
+
 readLoopStart:
 
 	jsr updateChannelVolume
@@ -1120,6 +1129,7 @@ readLoop:
 
 	cmp #149
 	bcc setShortDelay
+	beq setDSPRegister
 	cmp #245
 	beq keyOff
 	bcc newNote
@@ -1364,9 +1374,7 @@ initChannels:
 	cpx #8
 	bne initChannels
 
-	jsr streamClearBuffers
-
-	rts
+	jmp streamClearBuffers
 
 }
 
@@ -1580,9 +1588,7 @@ noModulation:
 	ora #{DSP_PL}
 	tax
 	lda {D_PITCH_L}
-	jsr bufRegWrite
-
-	rts
+	jmp bufRegWrite
 
 }
 
@@ -1649,9 +1655,7 @@ setVol:
 	ora #{DSP_VOLL}
 	tax
 	pla
-	jsr bufRegWrite
-
-	rts
+	jmp bufRegWrite
 
 }
 
@@ -1672,9 +1676,7 @@ updVol:
 	cmp #8
 	bne updVol
 
-	jsr bufApply
-
-	rts
+	jmp bufApply
 
 }
 
@@ -1872,6 +1874,16 @@ bufKeyOffApply:
 
 
 
+//switch the echo off: no channel sends to it, nothing is heard from it and
+//nothing is written to its buffer. Music that uses echo sets it up again
+
+echoOff:
+
+	ldx #DSPEchoOffData&255
+	ldy #DSPEchoOffData/256
+
+
+
 //send sequence of DSP register writes, used for init
 
 function sendDSPSequence {
@@ -1980,11 +1992,12 @@ DSPInitData:
 	db {DSP_C5}	  ,0
 	db {DSP_C6}	  ,0
 	db {DSP_C7}	  ,0
+	db {DSP_KOF}  ,255						//all keys off
+	db {DSP_DIR}  ,sampleDirAddr/256		//sample dir location
+DSPEchoOffData:								//the rest is also what echoOff sends
 	db {DSP_EON}  ,0						//echo disabled
 	db {DSP_EVOLL},0						//echo volume to zero
 	db {DSP_EVOLR},0
-	db {DSP_KOF}  ,255						//all keys off
-	db {DSP_DIR}  ,sampleDirAddr/256		//sample dir location
 	db {DSP_FLG}  ,%00100000				//no mute, disable echo
 	db 0
 
