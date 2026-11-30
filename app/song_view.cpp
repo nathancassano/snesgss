@@ -149,8 +149,8 @@ void App::draw_echo_settings(Song& song)
 	else std::snprintf(label, sizeof(label), "Echo off###echo");
 	if (ImGui::Button(label)) ImGui::OpenPopup("echo settings");
 	ImGui::EndDisabled();
-	hover_tip("Echo for this song\n\nThe effect E01 switches a channel's echo on from that row, E00 off.\n"
-	          "Sound effects have no echo.");
+	hover_tip("Echo for this song\n\nChannels start without echo. The effect E01 switches a channel's echo on from\n"
+	          "that row, E00 off. Sound effects have no echo.");
 
 	if (!ImGui::BeginPopup("echo settings")) return;
 
@@ -204,17 +204,7 @@ void App::draw_echo_settings(Song& song)
 	changed |= ImGui::DragInt4("##fir4", e.fir + 4, 0.5f, -128, 127);
 	for (int& tap : e.fir) tap = std::clamp(tap, -128, 127);
 
-	ImGui::TextUnformatted("Channels with echo when the song starts");
-	for (int chn = 0; chn < CHANNELS; ++chn) {
-		if (chn) ImGui::SameLine();
-		bool on = (e.channels >> chn) & 1;
-		char id[8];
-		std::snprintf(id, sizeof(id), "%d", chn + 1);
-		if (ImGui::Checkbox(id, &on)) {
-			e.channels = on ? e.channels | (1 << chn) : e.channels & ~(1 << chn);
-			changed = true;
-		}
-	}
+	ImGui::TextColored(theme::v4(theme::MUTED), "Channels start without echo: the effect E01\nswitches a channel's on, E00 off.");
 
 	ImGui::EndDisabled();
 

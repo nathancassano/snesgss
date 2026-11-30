@@ -5,7 +5,8 @@
 //   note        0 = empty, 1 = key off, 2..97 = C-0..B-7
 //   instrument  0 = none, 1..99
 //   effect      0 = none, otherwise an ASCII letter
-//               (not in the original: E, echo for the channel, 0 off, else on)
+//               (not in the original: E, echo for the channel from this row
+//               on, 0 off, else on)
 //   value       0..99, 255 = empty
 //   volume      0..99, 255 = empty
 #pragma once
@@ -67,8 +68,8 @@ struct Instrument {
 };
 
 // A song's echo (not in the original). The DSP has one echo for all eight
-// channels: each channel sends to it or not, and its output, delayed and
-// filtered, is mixed in and fed back. The delay needs a buffer in the
+// channels: each channel sends to it or not (the E effect; none does when a
+// song starts), and its output, delayed and filtered, is mixed in and fed back. The delay needs a buffer in the
 // SPC700's RAM, 2048 bytes per step, which the compiler reserves below the
 // BRR streaming buffer for a song that uses echo, and only for it.
 struct Echo {
@@ -77,7 +78,6 @@ struct Echo {
 	int volume_l = 40;   // -128..127, negative inverts the phase
 	int volume_r = 40;
 	int fir[8] = {127, 0, 0, 0, 0, 0, 0, 0};  // -128..127, the echo's filter
-	int channels = 255;  // bit n: channel n+1 sends to the echo when the song starts
 
 	bool on() const { return delay > 0; }
 	int buffer_size() const { return on() ? delay * ECHO_BYTES_PER_STEP : 0; }
@@ -88,8 +88,7 @@ struct Echo {
 	{
 		for (int i = 0; i < 8; ++i)
 			if (fir[i] != o.fir[i]) return false;
-		return delay == o.delay && feedback == o.feedback && volume_l == o.volume_l && volume_r == o.volume_r &&
-		       channels == o.channels;
+		return delay == o.delay && feedback == o.feedback && volume_l == o.volume_l && volume_r == o.volume_r;
 	}
 	bool operator!=(const Echo& o) const { return !(*this == o); }
 };

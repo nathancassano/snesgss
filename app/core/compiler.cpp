@@ -628,8 +628,9 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 	}
 
 	// echo: the first channel carries it, and each row's echo enable bits
-	// come from the E effects of all channels. The driver plays the compiled
-	// channels on the DSP's first ones, in order.
+	// come from all channels: a channel has no echo until an E effect
+	// switches it on, and keeps it until one switches it off. The driver
+	// plays the compiled channels on the DSP's first ones, in order.
 	const bool echo = !s.effect && s.echo.on() && channels_all > 0;
 	echo_carrier_ = -1;
 	eon_.clear();
@@ -641,11 +642,10 @@ int Compiler::song_compile(Song& s_original, int start_row, int start_adr, bool 
 		eon_.assign((size_t)length, 0);
 
 		int bit[CHANNELS];
-		bool on[CHANNELS];
+		bool on[CHANNELS] = {};
 		int voice = 0;
 		for (int chn = 0; chn < CHANNELS; ++chn) {
 			bit[chn] = active[chn] ? 1 << voice++ : 0;
-			on[chn] = (s.echo.channels >> chn) & 1;
 			if (active[chn] && echo_carrier_ < 0) echo_carrier_ = chn;
 		}
 

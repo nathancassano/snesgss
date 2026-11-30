@@ -119,19 +119,19 @@ int parse_num_len(const char* text, int len, int def)
 
 // A song's echo (not in the original), one line, written only for a song
 // whose echo isn't the default:
-//   SongNEcho=delay,feedback,volume left,volume right,channels,8 filter taps
+//   SongNEcho=delay,feedback,volume left,volume right,8 filter taps
 constexpr const char* ECHO_TAG = "Echo=";
 
 Echo parse_echo(const std::string& text)
 {
-	int v[13] = {0, 60, 40, 40, 255, 127, 0, 0, 0, 0, 0, 0, 0};
+	int v[12] = {0, 60, 40, 40, 127, 0, 0, 0, 0, 0, 0, 0};
 	const Echo defaults;
 	v[1] = defaults.feedback;
 	v[2] = defaults.volume_l;
 	v[3] = defaults.volume_r;
 
 	size_t pos = 0;
-	for (int i = 0; i < 13 && pos < text.size(); ++i) {
+	for (int i = 0; i < 12 && pos < text.size(); ++i) {
 		int n = 0, sign = 1;
 		bool digits = false;
 		if (text[pos] == '-') {
@@ -153,8 +153,7 @@ Echo parse_echo(const std::string& text)
 	e.feedback = clamp(v[1], -128, 127);
 	e.volume_l = clamp(v[2], -128, 127);
 	e.volume_r = clamp(v[3], -128, 127);
-	e.channels = clamp(v[4], 0, 255);
-	for (int i = 0; i < 8; ++i) e.fir[i] = clamp(v[5 + i], -128, 127);
+	for (int i = 0; i < 8; ++i) e.fir[i] = clamp(v[4 + i], -128, 127);
 	return e;
 }
 
@@ -393,7 +392,7 @@ std::string format_module(const Module& m)
 		w.printf("Song%iEffect=%i\n\n", song, s.effect ? 1 : 0);
 		if (s.echo != Echo()) {
 			const Echo& e = s.echo;
-			w.printf("Song%i%s%i,%i,%i,%i,%i", song, ECHO_TAG, e.delay, e.feedback, e.volume_l, e.volume_r, e.channels);
+			w.printf("Song%i%s%i,%i,%i,%i", song, ECHO_TAG, e.delay, e.feedback, e.volume_l, e.volume_r);
 			for (int tap : e.fir) w.printf(",%i", tap);
 			w.printf("\n\n");
 		}

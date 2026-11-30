@@ -285,36 +285,54 @@ static void test_echo()
 	s.echo.delay = 5;
 	s.echo.feedback = 100;
 	s.echo.volume_l = s.echo.volume_r = 100;
+
+	// the song has echo but no channel does: the buffer is there, and stays silent
+	const EchoRun unsent = run_echo(*m, s);
+	CHECK(unsent.ok && !unsent.buffer_written && unsent.ram_intact);
+
+	// E01 gives the channel echo
+	s.row_mut(0).chn[0].effect = 'E';
+	s.row_mut(0).chn[0].value = 1;
 	const EchoRun wet = run_echo(*m, s);
 	CHECK(wet.ok && wet.buffer_written && wet.ram_intact);
 	CHECK(wet.tail > dry.tail + 20);
 	{
 		Compiler c;
 		CHECK(c.spc_compile(*m, s, 0, false, false, -1) && c.stats().echo_size == 5 * 2048);
-		// set up before the loop point: once, not every time round
-		const LiveSong live(c.aram(), c.stats().mem_top + c.stats().music_size, SongTiming(s, 0));
-		CHECK(!c.all_channels && walk_channel(c.aram(), c.aram()[c.stats().mem_top + 1] | (c.aram()[c.stats().mem_top + 2] << 8)).echo.size() >= 2 * 14);
+		// the first channel's data sets the echo up: delay, buffer, filter, feedback, volume
+		CHECK(walk_channel(c.aram(), c.aram()[c.stats().mem_top + 1] | (c.aram()[c.stats().mem_top + 2] << 8)).echo.size() >= 2 * 14);
 	}
 
 	// started mid-song, as the editor does
 	const EchoRun mid = run_echo(*m, s, 2);
 	CHECK(mid.ok && mid.ram_intact);
 
-	// E00 takes the channel out of the echo: its buffer stays silent
-	s.row_mut(0).chn[0].effect = 'E';
-	s.row_mut(0).chn[0].value = 0;
-	const EchoRun off = run_echo(*m, s);
-	CHECK(off.ok && !off.buffer_written && off.ram_intact);
-	// and E01 on a later row puts it back, though the song starts without
-	s.echo.channels = 0;
-	s.row_mut(0).chn[0].value = 255;
+	// on a later row it still catches the note that is sounding
 	s.row_mut(0).chn[0].effect = 0;
+	s.row_mut(0).chn[0].value = 255;
 	s.row_mut(1).chn[0].effect = 'E';
 	s.row_mut(1).chn[0].value = 1;
 	const EchoRun later = run_echo(*m, s);
 	CHECK(later.ok && later.buffer_written && later.ram_intact);
 	s.row_mut(1).chn[0] = NoteField{};
-	s.echo.channels = 255;
+
+	// E00 switches it off again, and it stays off: for the next note, and
+	// for another instrument. The first note plays without echo throughout.
+	s.row_mut(0).chn[0].effect = 'E';
+	s.row_mut(0).chn[0].value = 0;
+	m->instruments[1] = m->instruments[0];
+	s.row_mut(2).chn[0].note = 52;
+	s.row_mut(2).chn[0].instrument = 2;
+	const EchoRun off = run_echo(*m, s);
+	CHECK(off.ok && !off.buffer_written && off.ram_intact);
+	// as E01 stays on
+	s.row_mut(0).chn[0].value = 1;
+	s.row_mut(1).chn[0].note = 1;  // the first note ends before the second, which is what echoes
+	const EchoRun kept = run_echo(*m, s);
+	CHECK(kept.ok && kept.buffer_written && kept.tail > dry.tail + 20);
+	s.row_mut(1).chn[0] = NoteField{};
+	s.row_mut(2).chn[0] = NoteField{};
+	m->instruments[1] = Instrument();
 
 	// another song with a longer delay: this one waits before it writes, and still echoes
 	Song& longer = m->songs[1];
@@ -346,8 +364,9 @@ static void test_echo()
 	const std::string text = format_module(*m);
 	CHECK(parse_module(text.data(), text.size(), back));
 	CHECK(back.songs[0].echo == s.echo && back.songs[1].echo == longer.echo && back.songs[2].echo == Echo());
-	CHECK(text.find("Song0Echo=5,100,100,100,255,127,0,0,0,0,0,0,0") != std::string::npos);
+	CHECK(text.find("Song0Echo=5,100,100,100,127,0,0,0,0,0,0,0\r") != std::string::npos);
 	CHECK(text.find("Song2Echo=") == std::string::npos);
+	CHECK(back.songs[0].row(0).chn[0].effect == 'E' && back.songs[0].row(0).chn[0].value == 1);
 }
 
 // An echo change can't be patched in: the song has to start again.
@@ -359,6 +378,8 @@ static void test_echo_live()
 	Song s = m->songs[0];
 	const LiveSong a = compile(c, *m, s);
 	s.echo.delay = 4;
+	s.row_mut(0).chn[0].effect = 'E';
+	s.row_mut(0).chn[0].value = 1;
 	const LiveSong b = compile(c, *m, s);
 	s.row_mut(8).chn[0].effect = 'E';  // which channels echo isn't the setup
 	s.row_mut(8).chn[0].value = 0;
