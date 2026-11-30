@@ -426,6 +426,7 @@ void App::show_file_dialog(FileDialog kind)
 	static const SDL_DialogFileFilter wav[] = {{"Wave files", "wav"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter spc[] = {{"SPC files", "spc"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter xm[] = {{"XM modules", "xm"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter it[] = {{"Impulse Tracker modules", "it"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter mid[] = {{"MIDI files", "mid;midi"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter txt[] = {{"Text files", "txt"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter bnk[] = {{"SPCBank files", "bnk"}, {"All files", "*"}};
@@ -448,6 +449,7 @@ void App::show_file_dialog(FileDialog kind)
 	case FileDialog::EXTRACT_WAV: SDL_ShowSaveFileDialog(file_dialog_callback, req, window_, wav, 2, loc); break;
 	case FileDialog::IMPORT_XM_SONG:
 	case FileDialog::IMPORT_XM_EFFECTS: SDL_ShowOpenFileDialog(file_dialog_callback, req, window_, xm, 2, loc, false); break;
+	case FileDialog::IMPORT_IT: SDL_ShowOpenFileDialog(file_dialog_callback, req, window_, it, 2, loc, false); break;
 	case FileDialog::IMPORT_MIDI: SDL_ShowOpenFileDialog(file_dialog_callback, req, window_, mid, 2, loc, false); break;
 	case FileDialog::IMPORT_FTM: SDL_ShowOpenFileDialog(file_dialog_callback, req, window_, txt, 2, loc, false); break;
 	case FileDialog::IMPORT_BANK: SDL_ShowOpenFileDialog(file_dialog_callback, req, window_, bnk, 2, loc, false); break;
@@ -530,6 +532,7 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 
 	case FileDialog::IMPORT_XM_SONG:
 	case FileDialog::IMPORT_XM_EFFECTS:
+	case FileDialog::IMPORT_IT:
 		if (!read_file(path, data)) {
 			message("Can't open " + path);
 			break;
@@ -537,9 +540,11 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 	{
 		// songs and instruments with the same names are replaced, the others added
 		XmImportInfo info;
-		if (!import_xm(data, *module_, song_append_slot(*module_), kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_,
-		               &error, &info) ||
-		    !error.empty()) {
+		const int slot = song_append_slot(*module_);
+		const bool imported = kind == FileDialog::IMPORT_IT
+		                          ? import_it(data, *module_, slot, xm_samples_, &error, &info)
+		                          : import_xm(data, *module_, slot, kind == FileDialog::IMPORT_XM_EFFECTS, xm_samples_, &error, &info);
+		if (!imported || !error.empty()) {
 			message(error);
 		} else {
 			if (!info.songs.empty()) show_imported_song(info.songs.front());
@@ -558,6 +563,11 @@ void App::file_dialog_done(FileDialog kind, std::vector<std::string> paths)
 			line("Imported", "instrument", info.instruments, "");
 			line("Replaced", "instrument", info.instruments_replaced, ", with the same name");
 			if (!info.instruments.empty() || !info.instruments_replaced.empty()) samples_changed();
+			if (!info.instruments_excluded.empty()) {
+				if (!text.empty()) text += "\n\n";
+				text += "Left out, the samples don't fit in the SPC700's memory (largest first):";
+				for (const std::string& name : info.instruments_excluded) text += "\n  " + name;
+			}
 			if (!info.not_converted.empty()) {  // one per line: "arpeggio (12), tremolo (3)"
 				if (!text.empty()) text += "\n\n";
 				text += "Not converted, the SNES driver has no equivalent:";
@@ -726,6 +736,20 @@ void App::draw_menu()
 			ImGui::MenuItem("Include samples", nullptr, &xm_samples_);
 			if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
 				ImGui::SetTooltip("Import the XM's instruments, retuned to play in tune, into the free slots after\n"
+				                  "the last one in use. Untick for notes only (two octaves up, for samples\n"
+				                  "prepared the SNES GSS way).");
+			ImGui::EndMenu();
+		}
+		if (ImGui::BeginMenu("Import from IT")) {
+			if (ImGui::MenuItem("Song...")) show_file_dialog(FileDialog::IMPORT_IT);
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+				ImGui::SetTooltip("Import an Impulse Tracker module as one song.\n\n"
+				                  "Echo comes from the song message (EDL, EFB, EVOL, EFIR and EON, each with\n"
+				                  "its numbers) and from the effects S01/S02 (a channel's echo off/on), S03/S04 (all).");
+			ImGui::Separator();
+			ImGui::MenuItem("Include samples", nullptr, &xm_samples_);
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+				ImGui::SetTooltip("Import the IT's samples, retuned to play in tune, into the free slots after\n"
 				                  "the last one in use. Untick for notes only (two octaves up, for samples\n"
 				                  "prepared the SNES GSS way).");
 			ImGui::EndMenu();

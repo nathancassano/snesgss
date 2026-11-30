@@ -4,9 +4,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "brr.h"
+#include "compiler.h"
+#include "driver.h"
 #include "importers.h"
 #include "song.h"
 
@@ -928,6 +932,229 @@ static void test_xm_errors()
 	CHECK(!import_xm(xm, m, MAX_SONGS, false, false, &msg));
 }
 
+// Samples that don't fit in the SPC700's memory are left out, largest first.
+static void test_import_memory()
+{
+	// the module's own instrument takes all but `spare` bytes of what samples can use
+	auto with_filler = [](Module& m, int spare) {
+		Instrument& big = m.instruments[0];
+		big.name = "big";
+		big.source.assign(120000, 0);
+		for (size_t i = 0; i < big.source.size(); ++i) big.source[i] = (int16_t)((i * 7919) % 20000 - 10000);
+		big.source_length = big.length = 16;
+		big.source_rate = 32000;
+		const int room = 65536 - BRR_STREAM_BUFFER_SIZE - 0x200 - (int)spc700_size - spare;
+		while (big.length + 16 <= (int)big.source.size() && brr_size_estimate(big, false) + 9 <= room) big.length += 16;
+		big.source_length = big.length;
+		big.loop_end = big.length - 1;
+	};
+
+	// room for everything: nothing is left out
+	auto roomy = std::make_unique<Module>();
+	with_filler(*roomy, 8000);
+	XmImportInfo all;
+	CHECK(import_xm(make_xm_with_samples(), *roomy, 0, false, true, nullptr, &all));
+	CHECK(all.instruments.size() == 2 && all.instruments_excluded.empty());
+	const int size_a = brr_size_estimate(roomy->instruments[all.instruments[0]], false);
+	const int size_b = brr_size_estimate(roomy->instruments[all.instruments[1]], false);
+	const int larger = size_a >= size_b ? 0 : 1;
+	CHECK(size_a != size_b);
+
+	// room for the smaller sample only: the larger is left out, its slot empty
+	auto tight = std::make_unique<Module>();
+	with_filler(*tight, std::min(size_a, size_b) + 150);
+	XmImportInfo some;
+	CHECK(import_xm(make_xm_with_samples(), *tight, 0, false, true, nullptr, &some));
+	CHECK(some.instruments.size() == 1 && some.instruments_excluded.size() == 1);
+	if (some.instruments.size() == 1 && some.instruments_excluded.size() == 1) {
+		CHECK(some.instruments[0] == all.instruments[1 - larger]);
+		CHECK(some.instruments_excluded[0].find(roomy->instruments[all.instruments[larger]].name) == 0);
+		CHECK(!tight->instruments[all.instruments[larger]].has_source());
+		CHECK(tight->instruments[all.instruments[1 - larger]].has_source());
+	}
+	CHECK(tight->instruments[0].has_source());  // the module's own stay
+	{
+		auto c = std::make_unique<Compiler>();
+		CHECK(c->spc_compile(*tight, tight->songs[0], 0, false, true, -1));
+		CHECK(c->stats().mem_top + c->stats().music_size <= 65536 - BRR_STREAM_BUFFER_SIZE);
+	}
+
+	// no room at all: both are left out, the largest named first, and the notes are imported
+	auto none = std::make_unique<Module>();
+	with_filler(*none, 60);
+	XmImportInfo out;
+	CHECK(import_xm(make_xm_with_samples(), *none, 0, false, true, nullptr, &out));
+	CHECK(out.instruments.empty() && out.instruments_excluded.size() == 2);
+	if (out.instruments_excluded.size() == 2)
+		CHECK(out.instruments_excluded[0].find(roomy->instruments[all.instruments[larger]].name) == 0);
+	CHECK(!song_is_empty(none->songs[0]));
+}
+
+// ---------------------------------------------------------------------------
+// IT
+
+// One sample (no instruments), one 4-row pattern and a song message. The
+// sample is 64 frames of a ramp, looped, stored plain or IT-compressed.
+static std::string make_it(bool compressed, const std::string& message)
+{
+	auto fixed = [](std::string t, size_t n) {
+		t.resize(n, '\0');
+		return t;
+	};
+	std::string x = "IMPM";
+	x += fixed("it song", 26);
+	le16(x, 0x1004);   // highlight
+	le16(x, 2);        // orders
+	le16(x, 0);        // instruments
+	le16(x, 1);        // samples
+	le16(x, 1);        // patterns
+	le16(x, 0x0214);   // made with
+	le16(x, 0x0200);   // compatible with
+	le16(x, 0x09);     // flags: stereo, linear slides
+	le16(x, 1);        // special: song message
+	bytes(x, {128, 48, 6, 125, 128, 0});  // global volume, mix volume, speed, tempo, separation, PWD
+	le16(x, (int)message.size());
+	const size_t message_ptr = x.size();
+	le32(x, 0);
+	le32(x, 0);
+	x += std::string(64, (char)32);  // channel pan
+	x += std::string(64, (char)64);  // channel volume
+	bytes(x, {0, 255});              // orders
+	const size_t sample_ptr = x.size();
+	le32(x, 0);
+	const size_t pattern_ptr = x.size();
+	le32(x, 0);
+
+	set_le16(x, message_ptr, (int)x.size());
+	x += message;
+
+	std::string data;
+	if (compressed) {  // one block of 9-bit codes, each a delta below the width-change codes
+		std::string bits_;
+		int prev = 0;
+		unsigned acc = 0;
+		int n = 0;
+		for (int i = 0; i < 64; ++i) {
+			const int v = i - 32;
+			acc |= (unsigned)((v - prev) & 0xff) << n;
+			prev = v;
+			n += 9;
+			while (n >= 8) {
+				u8(bits_, (int)(acc & 255));
+				acc >>= 8;
+				n -= 8;
+			}
+		}
+		if (n) u8(bits_, (int)(acc & 255));
+		le16(data, (int)bits_.size());
+		data += bits_;
+	} else {
+		for (int i = 0; i < 64; ++i) u8(data, (i - 32) & 255);
+	}
+
+	set_le16(x, sample_ptr, (int)x.size());
+	x += "IMPS";
+	x += fixed("BELL.RAW", 12);
+	bytes(x, {0, 64, 0x11 | (compressed ? 8 : 0), 48});  // global volume, flags: sample + loop, volume
+	x += fixed("bell", 26);
+	bytes(x, {1, 0});  // signed, no default pan
+	le32(x, 64);       // length
+	le32(x, 0);        // loop
+	le32(x, 64);
+	le32(x, 8363);     // C-5 speed
+	le32(x, 0);
+	le32(x, 0);
+	le32(x, (int)x.size() + 8);  // the data follows the header
+	le32(x, 0);
+	x += data;
+
+	std::string rows;
+	bytes(rows, {0x81, 0x07, 60, 1, 64, 0x82, 0x08, 19, 0x02, 0});  // row 0: ch1 C-5 ins 1 vol 64; ch2 S02
+	bytes(rows, {0x81, 0x08, 19, 0x01, 0});                         // row 1: ch1 S01
+	bytes(rows, {0x81, 0x01, 255, 0});                              // row 2: ch1 note off
+	bytes(rows, {0x83, 0x08, 19, 0x04, 0x89, 0x01, 60, 0});         // row 3: ch3 S04; ch9 a note
+	set_le16(x, pattern_ptr, (int)x.size());
+	le16(x, (int)rows.size());
+	le16(x, 4);
+	le32(x, 0);
+	x += rows;
+	return x;
+}
+
+static void test_it()
+{
+	const std::string message = "a tune\rEDL 3\refb 40\rEVOL 30 -30\rEFIR 100 20\rEON 1 2\r";
+	auto m = std::make_unique<Module>();
+	std::string msg;
+	XmImportInfo info;
+	CHECK(import_it(make_it(false, message), *m, 1, true, &msg, &info));
+	CHECK_STR(msg, "");
+	CHECK(info.songs == std::vector<int>{1} && info.instruments == std::vector<int>{0});
+	CHECK_STR(info.not_converted, "channels 9 to 9");
+
+	const Song& s = m->songs[1];
+	CHECK_STR(s.name, "it song");
+	CHECK_EQ(s.length, 4);
+	CHECK_EQ(s.row(0).speed, 19);  // 6 ticks of 2.5/125 s in 160ths
+	CHECK(s.row(0).marker && s.row(4).marker);
+
+	// IT's C-5 is the editor's C-4, as FT2's C-4 is
+	CHECK_EQ(s.row(0).chn[0].note, 50);
+	CHECK_EQ(s.row(0).chn[0].instrument, 1);
+	CHECK_EQ(s.row(2).chn[0].note, 1);
+
+	// the echo: the message's commands, and S0x as E00/E01
+	Echo e;
+	e.delay = 3;
+	e.feedback = 40;
+	e.volume_l = 30;
+	e.volume_r = -30;
+	e.fir[0] = 100;
+	e.fir[1] = 20;
+	CHECK(s.echo == e);
+	// EON 1 2 is E01 on those channels' first row, S01 E00, and S04 E01 on all
+	CHECK(s.row(0).chn[0].effect == 'E' && s.row(0).chn[0].value == 1);
+	CHECK(s.row(0).chn[1].effect == 'E' && s.row(0).chn[1].value == 1);
+	CHECK(s.row(0).chn[2].effect == 0);
+	CHECK(s.row(1).chn[0].effect == 'E' && s.row(1).chn[0].value == 0);
+	for (int chn = 0; chn < CHANNELS; ++chn) CHECK(s.row(3).chn[chn].effect == 'E' && s.row(3).chn[chn].value == 1);
+
+	const Instrument& ins = m->instruments[0];
+	CHECK(ins.has_source() && ins.loop_enable);
+	CHECK_STR(ins.name, "bell");
+	CHECK_EQ(ins.source_volume, 96);  // 48 of 64
+
+	// the compressed sample is the same sample
+	auto c = std::make_unique<Module>();
+	CHECK(import_it(make_it(true, message), *c, 0, true));
+	CHECK(c->instruments[0].source == ins.source && c->instruments[0].loop_end == ins.loop_end);
+
+	// no EDL, no echo; and importing again replaces the song and the instrument
+	XmImportInfo again;
+	CHECK(import_it(make_it(false, "EFB 40"), *m, song_append_slot(*m), true, nullptr, &again));
+	CHECK(again.songs_replaced == std::vector<int>{1} && again.instruments_replaced == std::vector<int>{0});
+	CHECK(m->songs[1].echo == Echo());
+	CHECK(m->songs[1].row(0).chn[0].effect == 0);  // EON is the echo's: without one, no E01
+
+	// without samples: the notes two octaves up, as an XM's
+	auto notes = std::make_unique<Module>();
+	CHECK(import_it(make_it(false, message), *notes, 0, false));
+	CHECK_EQ(notes->songs[0].row(0).chn[0].note, 74);
+	CHECK(!notes->instruments[0].has_source());
+	CHECK(notes->songs[0].row(0).chn[0].effect == 'E' && notes->songs[0].row(0).chn[0].value == 1);
+
+	// malformed files change nothing
+	const std::string full = make_it(true, message);
+	auto t = std::make_unique<Module>();
+	CHECK(!import_it("IMPX", *t, 0, true, &msg));
+	CHECK_STR(msg, "Not an Impulse Tracker module");
+	for (size_t n = 0; n < full.size(); n += 7) {
+		import_it(full.substr(0, n), *t, 0, true, &msg);  // must not read past the end
+	}
+	CHECK(!import_it(full.substr(0, 0x100), *t, 0, true, &msg));
+	CHECK(!t->songs[0].allocated());
+}
+
 // ---------------------------------------------------------------------------
 // MIDI
 
@@ -1353,6 +1580,8 @@ int main()
 	test_xm_reimport();
 	test_xm_samples();
 	test_xm_errors();
+	test_it();
+	test_import_memory();
 	test_midi_format0();
 	test_midi_format1();
 	test_midi_errors();

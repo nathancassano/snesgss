@@ -33,7 +33,10 @@ std::string export_source_wav(const Instrument& ins);
 // with a sample and the same name, taking the XM's sample, loop and volume
 // and keeping its envelope, EQ, resample, downsample and ramp settings; the
 // others go into the slots after the last one in use. The imported notes are
-// renumbered to them; the import fails, changing nothing, if they don't fit. Without, notes go two
+// renumbered to them; the import fails, changing nothing, if there aren't
+// enough slots. If the samples don't fit in the SPC700's memory with the
+// imported songs, the largest are left out until the rest does (see
+// instruments_excluded). Without, notes go two
 // octaves up, as in the original, for samples prepared the SNES GSS way.
 // Row speeds follow the XM's ticks per row and BPM (header and Fxx), rounded
 // to the driver's 1/160 s steps. Volumes, pan, pitch slides, portamento and
@@ -46,10 +49,29 @@ struct XmImportInfo {
 	std::vector<int> songs_replaced;        // of those, replacing a song of the same name
 	std::vector<int> instruments;           // added, with the XM's samples
 	std::vector<int> instruments_replaced;  // replaced, having the same name
+	// Left out, largest first, because the samples didn't fit in the SPC700's
+	// memory with the imported songs: "name (N bytes)". Their slots are as
+	// they were, and their notes keep the slot's number.
+	std::vector<std::string> instruments_excluded;
 	std::string not_converted;   // what the driver can't play, e.g. "arpeggio (12), tremolo (3)"
 };
 bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, bool samples,
                std::string* message = nullptr, XmImportInfo* info = nullptr);
+
+// File > Import IT (not in the original): an Impulse Tracker module's orders
+// as one song, converted as import_xm does (IT's effects become their XM
+// counterparts first), with the same rules for where the song and, with
+// samples, the instruments go. An instrument's sample is the one its keyboard
+// plays for C-5, IT-compressed or not; of the 64 channels the first 8 are
+// imported.
+//
+// Echo: the commands EDL <delay 0-15>, EFB <feedback>, EVOL <left> [right],
+// EFIR <up to 8 taps> and EON <channels 1-8> in the song message set the
+// song's echo (an EDL is what switches it on). The channels of EON get E01
+// on the song's first row, and in the patterns S01/S02, which switch a
+// channel's echo off/on, become E00/E01, as do S03/S04 on all channels.
+bool import_it(const std::string& data, Module& m, int song_cur, bool samples, std::string* message = nullptr,
+               XmImportInfo* info = nullptr);
 
 // File > Import MIDI into song_cur (MImportMidiClick); the app passes
 // song_append_slot(). The song is cleared first; on an error after that it

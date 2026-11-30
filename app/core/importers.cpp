@@ -14,15 +14,18 @@
 #include "importers.h"
 
 #include "brr.h"
+#include "compiler.h"
 #include "song.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace gss {
@@ -410,6 +413,101 @@ std::vector<int16_t> resample_looped(const std::vector<int16_t>& in, double r, i
 	return out;
 }
 
+// A tracker sample as an instrument: pcm plays the module's C-4 at rate Hz,
+// loop_kind is 0 none, 1 forward, 2 ping-pong, volume 0..64.
+Instrument tracker_instrument(std::vector<int16_t> pcm, int loop_kind, long long loop_start, long long loop_len,
+                              double rate, int volume)
+{
+	Instrument ins;
+	const long long frames_in = (long long)pcm.size();
+	int loop_type = loop_kind;
+	if (loop_len <= 0 || loop_start >= frames_in) loop_type = 0;
+	if (loop_type && loop_start + loop_len > frames_in) loop_len = frames_in - loop_start;
+
+	int ls = 0, le = 0;
+	if (loop_type == 1) {  // forward: the data after the loop never plays
+		pcm.resize((size_t)(loop_start + loop_len));
+		ls = (int)loop_start;
+		le = (int)(loop_start + loop_len - 1);
+	} else if (loop_type == 2) {  // ping-pong: unroll into a forward loop
+		pcm.resize((size_t)(loop_start + loop_len));
+		for (long long i = loop_start + loop_len - 2; i > loop_start; --i) pcm.push_back(pcm[(size_t)i]);
+		ls = (int)loop_start;
+		le = (int)pcm.size() - 1;
+	}
+
+	// retune: the module's C-4 rate becomes the driver's C-4 rate
+	const double ratio = DRIVER_C4_HZ / rate;
+	bool unroll = false;
+	if (loop_type) {
+		// The loop must stay seamless, and should come out a whole
+		// number of BRR blocks: the encoder resamples a loop that
+		// isn't, without regard to its wrap, and a step there
+		// repeats as a buzz. So its length is picked first: the
+		// nearest multiple of 16 if that is within 0.5% (9 cents),
+		// else the exact length, repeated by the encoder (Unroll)
+		// up to a block boundary when that is affordable.
+		const int loop = le - ls + 1;
+		const double ideal = loop * ratio;
+		const int blocks = std::max(16, (int)std::lround(ideal / 16) * 16);
+		int n = blocks;
+		if (std::fabs(blocks / ideal - 1) > 0.005) {
+			const int exact = std::max(1, (int)std::lround(ideal));
+			int copies = 1;
+			while ((exact * copies) % 16) ++copies;
+			if (exact * copies <= 16384) {
+				n = exact;
+				unroll = n % 16 != 0;
+			}
+		}
+		if (n != loop || std::fabs(ratio - 1.0) > 0.001) {
+			// resample by exactly n / loop, the loop repeating, and
+			// start it a kernel's reach in, where the output repeats
+			const double r = (double)n / loop;
+			const int start = (int)std::ceil((ls + XM_RESAMPLE_ZEROS / std::min(1.0, r)) * r);
+			pcm = resample_looped(pcm, r, start + n, ls, loop);
+			ls = start;
+			le = start + n - 1;
+		}
+	} else if (std::fabs(ratio - 1.0) > 0.001 && pcm.size() > 1) {
+		const int len = (int)std::lround(pcm.size() * ratio);
+		pcm = resample_looped(pcm, ratio, len > 1 ? len : 1, 0, 0);
+	}
+
+	// FT2 ramps a note in; the SNES starts it at full level, so a
+	// sample that doesn't start at zero (many rest on a DC offset)
+	// clicks at every note. Fade its first 2 ms in, short of a loop.
+	int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
+	if (loop_type) fade = std::min(fade, ls);
+	for (int i = 0; i < fade; ++i) pcm[(size_t)i] = (int16_t)(pcm[(size_t)i] * i / fade);
+
+	// BRR decodes to 15 bits and wraps on overflow, and at its
+	// coarsest range a sample can come out up to 2048 off: near
+	// full scale (an 8-bit sample's -128 is -32768) that wraps,
+	// and the encoder's prediction carries the damage through the
+	// rest of the sample. Scale a sample that peaks above 15/16 of
+	// full scale (30720) down to it: -0.56 dB at most.
+	int peak = 0;
+	for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
+	if (peak > BRR_SAFE_PEAK)
+		for (int16_t& v : pcm) v = (int16_t)std::lround((double)v * BRR_SAFE_PEAK / peak);
+
+	const int len = (int)pcm.size();
+	ins.source = pcm;
+	if (ins.source.size() < 16) ins.source.resize(16, 0);  // the model's minimum
+	ins.source_length = len;
+	ins.length = len;
+	ins.source_rate = (int)std::lround(DRIVER_C4_HZ);
+	ins.loop_enable = loop_type != 0;
+	ins.loop_unroll = unroll;
+	ins.loop_start = loop_type ? ls : 0;
+	ins.loop_end = loop_type ? le : len - 1;
+	ins.wav_loop_start = loop_type ? ls : -1;  // so "Loop from WAV" restores it
+	ins.wav_loop_end = loop_type ? le : -1;
+	ins.source_volume = (volume > 64 ? 64 : volume) * 2;  // 64 is full volume, 128 unity
+	return ins;
+}
+
 // Reads the instruments that follow the patterns. pp is the offset of the
 // first instrument. Returns false (with *message set) on a malformed file.
 bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, std::string* message)
@@ -477,92 +575,8 @@ bool read_xm_samples(const Bytes& in, long long pp, std::vector<XmSample>& out, 
 					loop_start /= 2;
 					loop_len /= 2;
 				}
-				int loop_type = type & 3;
-				if (loop_len <= 0 || loop_start >= frames) loop_type = 0;
-				if (loop_type && loop_start + loop_len > frames) loop_len = frames - loop_start;
-
-				int ls = 0, le = 0;
-				if (loop_type == 1) {  // forward: the data after the loop never plays
-					pcm.resize((size_t)(loop_start + loop_len));
-					ls = (int)loop_start;
-					le = (int)(loop_start + loop_len - 1);
-				} else if (loop_type == 2) {  // ping-pong: unroll into a forward loop
-					pcm.resize((size_t)(loop_start + loop_len));
-					for (long long i = loop_start + loop_len - 2; i > loop_start; --i) pcm.push_back(pcm[(size_t)i]);
-					ls = (int)loop_start;
-					le = (int)pcm.size() - 1;
-				}
-
-				// retune: the XM's C-4 rate becomes the driver's C-4 rate
 				const double rate = XM_C4_HZ * std::pow(2.0, (relnote + finetune / 128.0) / 12.0);
-				const double ratio = DRIVER_C4_HZ / rate;
-				bool unroll = false;
-				if (loop_type) {
-					// The loop must stay seamless, and should come out a whole
-					// number of BRR blocks: the encoder resamples a loop that
-					// isn't, without regard to its wrap, and a step there
-					// repeats as a buzz. So its length is picked first: the
-					// nearest multiple of 16 if that is within 0.5% (9 cents),
-					// else the exact length, repeated by the encoder (Unroll)
-					// up to a block boundary when that is affordable.
-					const int loop = le - ls + 1;
-					const double ideal = loop * ratio;
-					const int blocks = std::max(16, (int)std::lround(ideal / 16) * 16);
-					int n = blocks;
-					if (std::fabs(blocks / ideal - 1) > 0.005) {
-						const int exact = std::max(1, (int)std::lround(ideal));
-						int copies = 1;
-						while ((exact * copies) % 16) ++copies;
-						if (exact * copies <= 16384) {
-							n = exact;
-							unroll = n % 16 != 0;
-						}
-					}
-					if (n != loop || std::fabs(ratio - 1.0) > 0.001) {
-						// resample by exactly n / loop, the loop repeating, and
-						// start it a kernel's reach in, where the output repeats
-						const double r = (double)n / loop;
-						const int start = (int)std::ceil((ls + XM_RESAMPLE_ZEROS / std::min(1.0, r)) * r);
-						pcm = resample_looped(pcm, r, start + n, ls, loop);
-						ls = start;
-						le = start + n - 1;
-					}
-				} else if (std::fabs(ratio - 1.0) > 0.001 && pcm.size() > 1) {
-					const int len = (int)std::lround(pcm.size() * ratio);
-					pcm = resample_looped(pcm, ratio, len > 1 ? len : 1, 0, 0);
-				}
-
-				// FT2 ramps a note in; the SNES starts it at full level, so a
-				// sample that doesn't start at zero (many rest on a DC offset)
-				// clicks at every note. Fade its first 2 ms in, short of a loop.
-				int fade = std::min((int)pcm.size(), (int)std::lround(0.002 * DRIVER_C4_HZ));
-				if (loop_type) fade = std::min(fade, ls);
-				for (int i = 0; i < fade; ++i) pcm[(size_t)i] = (int16_t)(pcm[(size_t)i] * i / fade);
-
-				// BRR decodes to 15 bits and wraps on overflow, and at its
-				// coarsest range a sample can come out up to 2048 off: near
-				// full scale (an 8-bit sample's -128 is -32768) that wraps,
-				// and the encoder's prediction carries the damage through the
-				// rest of the sample. Scale a sample that peaks above 15/16 of
-				// full scale (30720) down to it: -0.56 dB at most.
-				int peak = 0;
-				for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
-				if (peak > BRR_SAFE_PEAK)
-					for (int16_t& v : pcm) v = (int16_t)std::lround((double)v * BRR_SAFE_PEAK / peak);
-
-				const int len = (int)pcm.size();
-				ins.source = pcm;
-				if (ins.source.size() < 16) ins.source.resize(16, 0);  // the model's minimum
-				ins.source_length = len;
-				ins.length = len;
-				ins.source_rate = (int)std::lround(DRIVER_C4_HZ);
-				ins.loop_enable = loop_type != 0;
-				ins.loop_unroll = unroll;
-				ins.loop_start = loop_type ? ls : 0;
-				ins.loop_end = loop_type ? le : len - 1;
-				ins.wav_loop_start = loop_type ? ls : -1;  // so "Loop from WAV" restores it
-				ins.wav_loop_end = loop_type ? le : -1;
-				ins.source_volume = (volume > 64 ? 64 : volume) * 2;  // 64 is full volume, 128 unity
+				ins = tracker_instrument(std::move(pcm), type & 3, loop_start, loop_len, rate, volume);
 				const std::string sample_name = trim(c_string(in, h + 18, 22));
 				ins.name = !ins_name.empty() ? ins_name : !sample_name.empty() ? sample_name : "xm " + std::to_string(k + 1);
 				have = true;
@@ -608,11 +622,15 @@ int effect_value(double v, int max)  // magnitude; a nonzero rate never rounds t
 
 struct XmCell {
 	int note = 0, ins = 0, vol = 0, fx = 0, param = 0;
+	// what an IT cell adds
+	bool cut = false;  // note cut: silent at once, envelope or not
+	int chvol = -1;    // channel volume 0..64, -1 no change
+	int echo = -1;     // the channel's echo off (0) or on (1), -1 no change
 };
 
-struct XmEnvelope {  // FT2's: up to 12 points of (tick, value 0..64)
+struct XmEnvelope {  // FT2's: up to 12 points of (tick, value 0..64); IT's has up to 25
 	bool on = false;
-	int points = 0, x[12] = {}, y[12] = {};
+	int points = 0, x[25] = {}, y[25] = {};
 	int sustain = -1, loop_start = -1, loop_end = -1;  // point numbers, -1 if unused
 
 	double value(int pos) const
@@ -655,7 +673,7 @@ XmEnvelope read_xm_envelope(const u8* at, int points, int sustain, int loop_star
 }
 
 struct XmDefaults {  // an instrument's; volume and pan from the sample its keymap plays for C-4
-	int vol = 64, pan = 128;
+	int vol = 64, pan = 128;  // pan -1 (IT): the channel's pan stays
 	XmEnvelope vol_env, pan_env;
 	int fadeout = 0;  // after a key off, the volume falls by this many 32768ths a tick
 };
@@ -665,6 +683,7 @@ struct XmChannel {
 	double note = 50;    // pitch in editor semitones, slides included
 	double target = -1;  // tone portamento target
 	int vol = 64, pan = 128;
+	int chvol = 64;  // IT's channel volume
 	// effect memories (an effect with parameter 0 reuses the last)
 	int up = 0, down = 0, fine_up = 0, fine_down = 0, xfine_up = 0, xfine_down = 0;
 	int porta = 0, vib_speed = 0, vib_depth = 0, vol_slide = 0, fine_vol_up = 0, fine_vol_down = 0, pan_slide = 0;
@@ -704,7 +723,7 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		f.instrument = (uint8_t)c.ins;
 		const XmDefaults d = c.ins <= (int)defaults.size() ? defaults[c.ins - 1] : XmDefaults{};
 		ch.vol = samples ? 64 : d.vol;  // with samples, the volume is in the instrument
-		ch.pan = d.pan;
+		if (d.pan >= 0) ch.pan = d.pan;
 		ch.ins = c.ins;
 		ch.env_pos = ch.pan_env_pos = 0;
 		ch.fade = 32768;
@@ -718,7 +737,13 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 	const bool vol_env = inst && inst->vol_env.on;
 	const bool key_off = c.note == 97 || (fx == 0x14 && p < r.speed && !(c.note > 0 && c.note < 97));  // or Kxx at tick xx
 
-	if (key_off) {
+	if (c.chvol >= 0) ch.chvol = c.chvol;
+
+	if (c.cut) {
+		f.note = 1;
+		ch.key_on = false;
+		ch.silent = true;
+	} else if (key_off) {
 		if (vol_env) ch.key_on = false;
 		else f.note = 1;
 	} else if (c.note > 0 && c.note < 97) {
@@ -856,7 +881,7 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 			inst->pan_env.step(ch.pan_env_pos, ch.key_on);
 			if (vol_env && !ch.key_on) ch.fade = std::max(0, ch.fade - inst->fadeout);
 		}
-		const double level = ch.vol / 64.0 * gvol / 64.0 * env / 64.0 * fade;
+		const double level = ch.vol / 64.0 * ch.chvol / 64.0 * gvol / 64.0 * env / 64.0 * fade;
 		energy += level * level;
 	}
 	const int volume = (int)std::lround(std::sqrt(energy / row_ticks) * 99.0);
@@ -914,7 +939,9 @@ void xm_convert_cell(const XmCell& c, const XmRow& r, const std::vector<XmDefaul
 		ch.sent.porta = porta;
 		ch.sent.porta_param = ch.porta;
 	};
-	if (f.note >= 2 && porta != ch.sent.porta) {  // whether the note glides or plays
+	if (c.echo >= 0) {  // exact, where the others can wait for a later row
+		send('E', c.echo);
+	} else if (f.note >= 2 && porta != ch.sent.porta) {  // whether the note glides or plays
 		send_porta();
 	} else if (slide_rate != ch.sent.slide) {
 		const int dir = slide_rate ? slide_rate : ch.sent.slide;
@@ -983,6 +1010,164 @@ std::vector<XmDefaults> read_xm_defaults(const Bytes& in, long long pp)
 		pp = data;
 	}
 	return out;
+}
+
+// Stores an import: the songs out into slots, and, if samples, the imported
+// instruments, renumbering the songs' notes to the slots they get. kind
+// names the format in messages. False, with nothing changed, if the
+// instruments don't fit.
+bool store_import(Module& m, std::vector<Song>& out, const std::vector<int>& slots, const std::vector<int>& songs_replaced,
+                  bool samples, std::vector<XmSample>& imported, const std::map<std::string, int>& skipped, int channels,
+                  const char* kind, std::string* message, XmImportInfo* info)
+{
+	std::vector<int> ins_added, ins_replaced;
+	if (samples) {
+		// An imported instrument with the name of one in the module (with a
+		// sample) replaces it. The others go after the last slot in use (one
+		// with a sample, or one a song that stays plays), so the songs
+		// already in the module keep theirs: in XM order, a slot each if they
+		// have a sample or the imported notes play them.
+		std::vector<int> same_name(256, -1);
+		std::vector<bool> ins_taken(MAX_INSTRUMENTS, false);
+		for (const XmSample& x : imported)
+			for (int i = 0; i < MAX_INSTRUMENTS; ++i)
+				if (!ins_taken[i] && m.instruments[i].has_source() && m.instruments[i].name == x.ins.name) {
+					same_name[(size_t)x.slot] = i;
+					ins_taken[i] = true;
+					break;
+				}
+
+		std::vector<bool> replaced(MAX_SONGS, false);
+		for (int slot : slots) replaced[(size_t)slot] = true;
+		int base = 0;
+		for (int i = 0; i < MAX_INSTRUMENTS; ++i)
+			if (m.instruments[i].has_source()) base = i + 1;
+		for (int i = 0; i < MAX_SONGS; ++i) {
+			const Song& t = m.songs[i];
+			if (replaced[(size_t)i] || !t.allocated()) continue;
+			for (int r = 0; r < MAX_ROWS; ++r)
+				for (const NoteField& n : t.row(r).chn) base = std::max(base, (int)n.instrument);
+		}
+
+		std::vector<bool> needed(256, false);
+		for (const XmSample& x : imported) needed[(size_t)x.slot] = true;
+		for (const Song& t : out)
+			if (t.allocated())
+				for (int r = 0; r < MAX_ROWS; ++r)
+					for (const NoteField& n : t.row(r).chn)
+						if (n.instrument) needed[(size_t)n.instrument - 1] = true;
+
+		std::vector<int> slot_of(256, -1);
+		int next = base;
+		for (size_t k = 0; k < needed.size(); ++k)
+			if (needed[k]) slot_of[k] = same_name[k] >= 0 ? same_name[k] : next++;
+		if (next > MAX_INSTRUMENTS) {
+			const int free = MAX_INSTRUMENTS - base;
+			const std::string error = std::string("Not enough free instrument slots: the ") + kind + " needs " + std::to_string(next - base) +
+			                          ", and " + std::to_string(free) + (free == 1 ? " is" : " are") +
+			                          " free after slot " + std::to_string(base) + ", the last in use.";
+			return fail(message, error.c_str());
+		}
+
+		for (Song& t : out)
+			if (t.allocated())
+				for (int r = 0; r < MAX_ROWS; ++r)
+					for (NoteField& n : t.row_mut(r).chn)
+						if (n.instrument) n.instrument = (uint8_t)(slot_of[(size_t)n.instrument - 1] + 1);
+		for (XmSample& x : imported) {
+			(same_name[(size_t)x.slot] >= 0 ? ins_replaced : ins_added).push_back(slot_of[(size_t)x.slot]);
+			x.slot = slot_of[(size_t)x.slot];
+		}
+	}
+
+	// Each song was built from a cleared one (SongClear() in the original).
+	for (size_t i = 0; i < out.size(); ++i) m.songs[slots[i]] = std::move(out[i]);
+	std::vector<Instrument> before;  // what each imported instrument's slot held
+	for (XmSample& x : imported) {
+		// A replaced instrument gets the XM's sample, loop and volume, and
+		// keeps the settings the XM has no say in.
+		Instrument& dst = m.instruments[x.slot];
+		if (dst.has_source() && dst.name == x.ins.name) {
+			x.ins.env_ar = dst.env_ar;
+			x.ins.env_dr = dst.env_dr;
+			x.ins.env_sl = dst.env_sl;
+			x.ins.env_sr = dst.env_sr;
+			x.ins.eq_low = dst.eq_low;
+			x.ins.eq_mid = dst.eq_mid;
+			x.ins.eq_high = dst.eq_high;
+			x.ins.resample_type = dst.resample_type;
+			x.ins.downsample_factor = dst.downsample_factor;
+			x.ins.ramp_enable = dst.ramp_enable;
+		}
+		before.push_back(std::move(dst));
+		dst = std::move(x.ins);
+	}
+
+	// Samples that don't fit in the SPC700's memory with the imported songs
+	// are left out, the largest first, until the rest does: their slots go
+	// back to what they held, and their notes play nothing until the slot
+	// gets a sample.
+	std::vector<std::string> excluded;
+	if (!imported.empty()) {
+		const auto compiler = std::make_unique<Compiler>();
+		auto fits = [&] {
+			compiler->invalidate_samples();
+			if (!compiler->spc_compile(m, m.songs[slots[0]], 0, false, true, -1)) return false;
+			const int top = compiler->stats().mem_top, limit = 65536 - BRR_STREAM_BUFFER_SIZE;
+			if (top > limit) return false;
+			for (int slot : slots) {
+				Song& s = m.songs[slot];
+				if (s.effect || song_is_empty(s)) continue;  // sound effects are below top
+				const int size = compiler->song_compile(s, 0, top, false);
+				if (size < 0 || top + size > limit) return false;
+			}
+			return true;
+		};
+
+		std::vector<size_t> left(imported.size());  // the imported instruments still in, largest last
+		for (size_t i = 0; i < left.size(); ++i) left[i] = i;
+		auto size_of = [&](size_t i) { return brr_size_estimate(m.instruments[imported[i].slot], false); };
+		std::stable_sort(left.begin(), left.end(), [&](size_t a, size_t b) { return size_of(a) < size_of(b); });
+
+		std::vector<std::pair<size_t, Instrument>> out_now;  // left out, with the sample itself
+		while (!fits() && !left.empty()) {
+			const size_t i = left.back();
+			left.pop_back();
+			Instrument& dst = m.instruments[imported[i].slot];
+			out_now.push_back({i, std::move(dst)});
+			dst = before[i];
+		}
+		if (left.empty() && !out_now.empty() && !fits()) {
+			// not the samples' doing: the rest is too big without them, so they stay
+			for (auto& [i, ins] : out_now) m.instruments[imported[i].slot] = std::move(ins);
+			out_now.clear();
+		}
+		for (const auto& [i, ins] : out_now) {
+			const int slot = imported[i].slot;
+			excluded.push_back(ins.name + " (" + std::to_string(brr_size_estimate(ins, false)) + " bytes)");
+			ins_added.erase(std::remove(ins_added.begin(), ins_added.end(), slot), ins_added.end());
+			ins_replaced.erase(std::remove(ins_replaced.begin(), ins_replaced.end(), slot), ins_replaced.end());
+		}
+		for (int slot : slots) m.songs[slot].compiled_size = 0;  // the caller compiles
+	}
+
+	if (info) {
+		info->songs = slots;
+		info->songs_replaced = songs_replaced;
+		info->instruments = ins_added;
+		info->instruments_replaced = ins_replaced;
+		info->instruments_excluded = excluded;
+		std::vector<std::pair<int, std::string>> list;
+		for (const auto& [what, n] : skipped) list.push_back({-n, what});
+		if (channels > CHANNELS) list.push_back({0, "channels 9 to " + std::to_string(channels)});
+		std::sort(list.begin(), list.end());
+		for (const auto& [n, what] : list) {
+			if (!info->not_converted.empty()) info->not_converted += ", ";
+			info->not_converted += n ? what + " (" + std::to_string(-n) + ")" : what;
+		}
+	}
+
+	return ok(message);
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,106 +1413,573 @@ bool import_xm(const std::string& data, Module& m, int song_cur, bool as_songs, 
 
 	// the samples, after all the patterns
 	std::vector<XmSample> imported;
-	std::vector<int> ins_added, ins_replaced;
 	if (samples) {
 		const long long pp = xm_instruments_offset(in, header_size);
 		if (pp < 0) return fail(message, truncated);
 		if (!read_xm_samples(in, pp, imported, message)) return false;
+	}
 
-		// An XM instrument with the name of one in the module (with a
-		// sample) replaces it. The others go after the last slot in use (one
-		// with a sample, or one a song that stays plays), so the songs
-		// already in the module keep theirs: in XM order, a slot each if they
-		// have a sample or the imported notes play them.
-		std::vector<int> same_name(256, -1);
-		std::vector<bool> ins_taken(MAX_INSTRUMENTS, false);
-		for (const XmSample& x : imported)
-			for (int i = 0; i < MAX_INSTRUMENTS; ++i)
-				if (!ins_taken[i] && m.instruments[i].has_source() && m.instruments[i].name == x.ins.name) {
-					same_name[(size_t)x.slot] = i;
-					ins_taken[i] = true;
-					break;
+	return store_import(m, out, slots, songs_replaced, samples, imported, skipped, channels, "XM", message, info);
+}
+
+// ---------------------------------------------------------------------------
+// Impulse Tracker modules (not in the original).
+//
+// An IT's cells are turned into the XM cells above, so its volumes, slides,
+// portamento, vibrato, pan and envelopes convert the same way. Its echo comes
+// from commands in the song message (EDL, EFB, EVOL, EFIR, EON, each followed
+// by its numbers) and from S0x in the patterns, which become E00/E01.
+
+namespace it {
+
+constexpr int NOTE_NONE = -1, NOTE_CUT = 254;
+constexpr int HEADER = 0xc0;
+
+struct Cell {
+	int note = NOTE_NONE, ins = 0, vol = -1, cmd = 0, param = 0;
+};
+
+// An effect letter's number: A is 1.
+constexpr int fx(char letter) { return letter - 'A' + 1; }
+
+// The echo of a song message: the commands EDL <delay 0-15>, EFB <feedback>,
+// EVOL <left> [right], EFIR <up to 8 taps> and EON <channels 1-8>, anywhere
+// in it and in either case. Without an EDL the song has no echo. What a
+// message with one leaves out is zero: no feedback, no volume, no channels
+// (S0x switches them on). channels gets EON's, bit n for channel n+1.
+Echo read_echo(const std::string& message, int& channels)
+{
+	Echo e;
+	e.feedback = 0;
+	e.volume_l = e.volume_r = 0;
+	channels = 0;
+	bool delay_set = false;
+
+	std::string cmd;
+	std::vector<int> args;
+	auto apply = [&] {
+		auto arg = [&](size_t i, int lo, int hi) { return std::clamp(args[i], lo, hi); };
+		if (cmd == "EDL" && !args.empty()) {
+			e.delay = arg(0, 0, ECHO_MAX_DELAY);
+			delay_set = true;
+		}
+		if (cmd == "EFB" && !args.empty()) e.feedback = arg(0, -128, 127);
+		if (cmd == "EVOL" && !args.empty()) {
+			e.volume_l = arg(0, -128, 127);
+			e.volume_r = args.size() > 1 ? arg(1, -128, 127) : e.volume_l;
+		}
+		if (cmd == "EFIR")
+			for (size_t i = 0; i < args.size() && i < 8; ++i) e.fir[i] = arg(i, -128, 127);
+		if (cmd == "EON")
+			for (int chn : args)
+				if (chn >= 1 && chn <= CHANNELS) channels |= 1 << (chn - 1);
+		args.clear();
+	};
+
+	size_t pos = 0;
+	while (pos < message.size()) {
+		while (pos < message.size() && (unsigned char)message[pos] <= ' ') ++pos;
+		size_t end = pos;
+		while (end < message.size() && (unsigned char)message[end] > ' ') ++end;
+		if (end == pos) break;
+		std::string word = message.substr(pos, end - pos);
+		pos = end;
+
+		char* rest = nullptr;
+		const long n = std::strtol(word.c_str(), &rest, 10);
+		if (rest && !*rest) {
+			args.push_back((int)std::clamp(n, -1000L, 1000L));
+			continue;
+		}
+		apply();
+		for (char& c : word)
+			if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+		cmd = word;
+	}
+	apply();
+	if (!delay_set) channels = 0;
+	return delay_set ? e : Echo();
+}
+
+// IT's sample compression (IT 2.14, and 2.15 with a second delta): blocks of
+// variable width codes. Stops at the end of the data; false if there is none.
+bool decompress(const Bytes& in, long long pos, long long frames, bool wide, bool it215, std::vector<int16_t>& out)
+{
+	const int top = wide ? 17 : 9, span = wide ? 16 : 8, small = wide ? 4 : 3;
+	out.clear();
+	out.reserve((size_t)frames);
+
+	while ((long long)out.size() < frames) {
+		if (!in.has(pos, 2)) return !out.empty();
+		const int block = rd_word_lh(&in.p[pos]);
+		pos += 2;
+		if (!in.has(pos, block)) return !out.empty();
+		const u8* src = &in.p[pos];
+		pos += block;
+
+		long long bit = 0;
+		const long long bits = (long long)block * 8;
+		auto read = [&](int n) {
+			uint32_t v = 0;
+			for (int i = 0; i < n; ++i, ++bit)
+				if (bit < bits && ((src[bit >> 3] >> (bit & 7)) & 1)) v |= 1u << i;
+			return v;
+		};
+
+		const long long count = std::min<long long>(frames - (long long)out.size(), wide ? 0x4000 : 0x8000);
+		int width = top, d1 = 0, d2 = 0;
+		for (long long i = 0; i < count;) {
+			if (width < 1 || width > top || bit >= bits) return false;
+			const uint32_t v = read(width);
+			if (width < 7) {  // a code for a new width: the top bit alone
+				if (v == 1u << (width - 1)) {
+					const int w = (int)read(small) + 1;
+					width = w < width ? w : w + 1;
+					continue;
 				}
+			} else if (width < top) {  // or a band in the middle
+				const uint32_t border = ((wide ? 0xffffu : 0xffu) >> (top - width)) - (uint32_t)(span / 2);
+				if (v > border && v <= border + (uint32_t)span) {
+					const int w = (int)(v - border);
+					width = w < width ? w : w + 1;
+					continue;
+				}
+			} else if (v & (1u << (top - 1))) {  // or the top bit set
+				width = (int)((v + 1) & 0xff);
+				continue;
+			}
 
-		std::vector<bool> replaced(MAX_SONGS, false);
-		for (int slot : slots) replaced[(size_t)slot] = true;
-		int base = 0;
-		for (int i = 0; i < MAX_INSTRUMENTS; ++i)
-			if (m.instruments[i].has_source()) base = i + 1;
-		for (int i = 0; i < MAX_SONGS; ++i) {
-			const Song& t = m.songs[i];
-			if (replaced[(size_t)i] || !t.allocated()) continue;
-			for (int r = 0; r < MAX_ROWS; ++r)
-				for (const NoteField& n : t.row(r).chn) base = std::max(base, (int)n.instrument);
+			int value;
+			if (width < span) {
+				const int shift = 32 - width;
+				value = (int32_t)(v << shift) >> shift;
+			} else {
+				value = wide ? (int16_t)v : (int8_t)v;
+			}
+			if (wide) {
+				d1 = (int16_t)(d1 + value);
+				d2 = (int16_t)(d2 + d1);
+				out.push_back((int16_t)(it215 ? d2 : d1));
+			} else {
+				d1 = (int8_t)(d1 + value);
+				d2 = (int8_t)(d2 + d1);
+				out.push_back((int16_t)((it215 ? d2 : d1) * 256));
+			}
+			++i;
 		}
+	}
+	return true;
+}
 
-		std::vector<bool> needed(256, false);
-		for (const XmSample& x : imported) needed[(size_t)x.slot] = true;
-		for (const Song& t : out)
-			if (t.allocated())
-				for (int r = 0; r < MAX_ROWS; ++r)
-					for (const NoteField& n : t.row(r).chn)
-						if (n.instrument) needed[(size_t)n.instrument - 1] = true;
+// The sample at header offset h as an instrument, its volume scaled by
+// gain (1 is the sample's own). False if it has no data to read.
+bool read_sample(const Bytes& in, long long h, double gain, Instrument& ins)
+{
+	if (!in.has(h, 0x50) || !in.match(h, "IMPS")) return false;
+	const u8* p = &in.p[h];
+	const int flags = p[0x12], convert = p[0x2e];
+	const long long frames = (unsigned)rd_dword_lh(p + 0x30);
+	const long long data = (unsigned)rd_dword_lh(p + 0x48);
+	const int rate = rd_dword_lh(p + 0x3c);
+	if (!(flags & 1) || frames <= 0 || frames > 16 * 1024 * 1024 || rate <= 0) return false;
 
-		std::vector<int> slot_of(256, -1);
-		int next = base;
-		for (size_t k = 0; k < needed.size(); ++k)
-			if (needed[k]) slot_of[k] = same_name[k] >= 0 ? same_name[k] : next++;
-		if (next > MAX_INSTRUMENTS) {
-			const int free = MAX_INSTRUMENTS - base;
-			const std::string error = "Not enough free instrument slots: the XM needs " + std::to_string(next - base) +
-			                          ", and " + std::to_string(free) + (free == 1 ? " is" : " are") +
-			                          " free after slot " + std::to_string(base) + ", the last in use.";
-			return fail(message, error.c_str());
-		}
-
-		for (Song& t : out)
-			if (t.allocated())
-				for (int r = 0; r < MAX_ROWS; ++r)
-					for (NoteField& n : t.row_mut(r).chn)
-						if (n.instrument) n.instrument = (uint8_t)(slot_of[(size_t)n.instrument - 1] + 1);
-		for (XmSample& x : imported) {
-			(same_name[(size_t)x.slot] >= 0 ? ins_replaced : ins_added).push_back(slot_of[(size_t)x.slot]);
-			x.slot = slot_of[(size_t)x.slot];
+	const bool wide = (flags & 2) != 0;
+	std::vector<int16_t> pcm;
+	if (flags & 8) {  // compressed; of a stereo sample, the left channel comes first
+		if (!decompress(in, data, frames, wide, (convert & 4) != 0, pcm)) return false;
+		pcm.resize((size_t)frames, 0);
+	} else {
+		const long long have = std::clamp<long long>((in.size - data) / (wide ? 2 : 1), 0, frames);
+		if (!in.has(data, 1) || have <= 0) return false;
+		pcm.assign((size_t)frames, 0);
+		const int flip = (convert & 1) ? 0 : 0x8000;  // unsigned samples
+		for (long long i = 0; i < have; ++i) {
+			const int v = wide ? rd_word_lh(&in.p[data + i * 2]) : in.p[data + i] << 8;
+			pcm[(size_t)i] = (int16_t)(v ^ flip);
 		}
 	}
 
-	// Each song was built from a cleared one (SongClear() in the original).
-	for (size_t i = 0; i < out.size(); ++i) m.songs[slots[i]] = std::move(out[i]);
-	for (XmSample& x : imported) {
-		// A replaced instrument gets the XM's sample, loop and volume, and
-		// keeps the settings the XM has no say in.
-		Instrument& dst = m.instruments[x.slot];
-		if (dst.has_source() && dst.name == x.ins.name) {
-			x.ins.env_ar = dst.env_ar;
-			x.ins.env_dr = dst.env_dr;
-			x.ins.env_sl = dst.env_sl;
-			x.ins.env_sr = dst.env_sr;
-			x.ins.eq_low = dst.eq_low;
-			x.ins.eq_mid = dst.eq_mid;
-			x.ins.eq_high = dst.eq_high;
-			x.ins.resample_type = dst.resample_type;
-			x.ins.downsample_factor = dst.downsample_factor;
-			x.ins.ramp_enable = dst.ramp_enable;
-		}
-		dst = std::move(x.ins);
+	// A sustain loop holds the note as the SNES would; else the loop.
+	const bool sustain = (flags & 0x20) != 0;
+	int kind = 0;
+	long long start = 0, end = 0;
+	if (sustain || (flags & 0x10)) {
+		start = (unsigned)rd_dword_lh(p + (sustain ? 0x40 : 0x34));
+		end = (unsigned)rd_dword_lh(p + (sustain ? 0x44 : 0x38));
+		kind = (flags & (sustain ? 0x80 : 0x40)) ? 2 : 1;
+		if (end <= start) kind = 0;
 	}
-	if (info) {
-		info->songs = slots;
-		info->songs_replaced = songs_replaced;
-		info->instruments = ins_added;
-		info->instruments_replaced = ins_replaced;
-		std::vector<std::pair<int, std::string>> list;
-		for (const auto& [what, n] : skipped) list.push_back({-n, what});
-		if (channels > CHANNELS) list.push_back({0, "channels 9 to " + std::to_string(channels)});
-		std::sort(list.begin(), list.end());
-		for (const auto& [n, what] : list) {
-			if (!info->not_converted.empty()) info->not_converted += ", ";
-			info->not_converted += n ? what + " (" + std::to_string(-n) + ")" : what;
+
+	const int volume = (int)std::lround(std::clamp(p[0x13] * (p[0x11] / 64.0) * gain, 0.0, 64.0));
+	ins = tracker_instrument(std::move(pcm), kind, start, end - start, rate, volume);
+	ins.name = trim(c_string(in, h + 0x14, 26));
+	return true;
+}
+
+// An envelope of a new format instrument, at its 82 bytes. bias is added to
+// the values: the pan envelope's -32..32 become the 0..64 of FT2's.
+XmEnvelope read_envelope(const u8* at, int bias)
+{
+	XmEnvelope e;
+	const int flags = at[0];
+	e.points = std::clamp<int>(at[1], 0, 25);
+	e.on = (flags & 1) && e.points > 0;
+	for (int i = 0; i < e.points; ++i) {
+		e.y[i] = std::clamp((int)(signed char)at[6 + i * 3] + bias, 0, 64);
+		e.x[i] = rd_word_lh(at + 7 + i * 3);
+	}
+	if ((flags & 4) && at[5] < e.points) e.sustain = at[5];  // the end of the sustain loop
+	if ((flags & 2) && at[2] <= at[3] && at[3] < e.points) {
+		e.loop_start = at[2];
+		e.loop_end = at[3];
+	}
+	return e;
+}
+
+struct Memory {  // a channel's effect memories, where IT's differ from FT2's
+	int slide = 0, pitch_down = 0, pitch_up = 0;
+};
+
+// A volume slide parameter (Dxy) as FT2's: Axy, or the fine EAx and EBx.
+void volume_slide(int p, XmCell& c)
+{
+	const int hi = p >> 4, lo = p & 15;
+	if (lo == 15 && hi) {
+		c.fx = 0xe;
+		c.param = 0xa0 | hi;
+	} else if (hi == 15 && lo) {
+		c.fx = 0xe;
+		c.param = 0xb0 | lo;
+	} else {
+		c.fx = 0xa;
+		c.param = hi ? hi << 4 : lo;
+	}
+}
+
+XmCell convert(const Cell& in, Memory& mem, std::map<std::string, int>& skipped)
+{
+	XmCell c;
+	auto skip = [&](const char* what) { ++skipped[what]; };
+
+	// IT's C-5 plays a sample at its own rate, as FT2's C-4 does
+	if (in.note == NOTE_CUT) c.cut = true;
+	else if (in.note >= 120) c.note = 97;  // note off, or fade
+	else if (in.note >= 0) c.note = std::clamp(in.note - 11, 1, 96);
+	c.ins = in.ins;
+
+	const int v = in.vol;
+	static const int porta[10] = {0, 1, 1, 1, 1, 2, 4, 6, 8, 15};  // Gx's 0,1,4,8,16,32,64,96,128,255 in 16ths
+	if (v >= 0 && v <= 64) c.vol = 0x10 + v;
+	else if (v >= 65 && v <= 74) c.vol = 0x90 + (v - 65);
+	else if (v >= 75 && v <= 84) c.vol = 0x80 + (v - 75);
+	else if (v >= 85 && v <= 94) c.vol = 0x70 + (v - 85);
+	else if (v >= 95 && v <= 104) c.vol = 0x60 + (v - 95);
+	else if (v >= 105 && v <= 124) skip("volume column pitch slide");
+	else if (v >= 128 && v <= 192) c.vol = 0xc0 + std::min(15, (v - 128) / 4);
+	else if (v >= 193 && v <= 202) c.vol = 0xf0 + porta[v - 193];
+	else if (v >= 203 && v <= 212) c.vol = 0xb0 + (v - 203);
+
+	const int p = in.param, hi = p >> 4, lo = p & 15;
+	auto pitch = [&](int& memory, int coarse, int fine, int extra) {
+		const int q = p ? (memory = p) : memory;
+		if (q >= 0xf0) {
+			c.fx = 0xe;
+			c.param = fine | (q & 15);
+		} else if (q >= 0xe0) {
+			c.fx = 0x21;
+			c.param = extra | (q & 15);
+		} else {
+			c.fx = coarse;
+			c.param = q;
+		}
+	};
+	switch (in.cmd) {
+	case 0: break;
+	case fx('A'): case fx('B'): case fx('C'): case fx('V'): case fx('W'): break;  // song-wide, done for the row
+	case fx('D'): volume_slide(p ? (mem.slide = p) : mem.slide, c); break;
+	case fx('E'): pitch(mem.pitch_down, 0x2, 0x20, 0x20); break;
+	case fx('F'): pitch(mem.pitch_up, 0x1, 0x10, 0x10); break;
+	case fx('G'): c.fx = 0x3; c.param = p; break;
+	case fx('H'): c.fx = 0x4; c.param = p; break;
+	case fx('I'): skip("tremor"); break;
+	case fx('J'): if (p) skip("arpeggio"); break;
+	case fx('K'): case fx('L'): {
+		XmCell slide;
+		volume_slide(p ? (mem.slide = p) : mem.slide, slide);
+		c.fx = in.cmd == fx('K') ? 0x6 : 0x5;
+		c.param = slide.fx == 0xa ? slide.param : 0;  // a fine slide has no place beside the other effect
+		break;
+	}
+	case fx('M'): c.chvol = std::min(p, 64); break;
+	case fx('N'): skip("channel volume slide"); break;
+	case fx('O'): skip("sample offset"); break;
+	case fx('P'):  // Px0 left, P0x right; FT2's is right x, left y
+		if (hi == 15 || lo == 15) skip("fine pan slide");
+		else {
+			c.fx = 0x19;
+			c.param = (lo << 4) | hi;
+		}
+		break;
+	case fx('Q'): skip("retrigger"); break;
+	case fx('R'): skip("tremolo"); break;
+	case fx('S'):
+		switch (hi) {
+		case 0x0:  // echo: S01 off, S02 on (S03 and S04, all channels, done for the row)
+			if (lo == 1) c.echo = 0;
+			else if (lo == 2) c.echo = 1;
+			break;
+		case 0x8: c.fx = 0x8; c.param = lo * 17; break;
+		case 0xb: skip("pattern loop"); break;
+		case 0xc: c.fx = 0xe; c.param = 0xc0 | lo; break;
+		case 0xd: if (lo) skip("note delay"); break;
+		case 0xe: break;  // pattern delay, done for the row
+		default: skip("other effects"); break;
+		}
+		break;
+	case fx('T'): if (p < 0x20) skip("tempo slide"); break;
+	case fx('U'):  // fine vibrato, a quarter of the depth
+		c.fx = 0x4;
+		c.param = (hi << 4) | (lo ? std::max(1, lo / 4) : 0);
+		break;
+	case fx('X'): c.fx = 0x8; c.param = p; break;
+	case fx('Y'): skip("panbrello"); break;
+	default: skip("other effects"); break;
+	}
+	return c;
+}
+
+}  // namespace it
+
+bool import_it(const std::string& data, Module& m, int song_cur, bool samples, std::string* message, XmImportInfo* info)
+{
+	if (info) *info = XmImportInfo{};
+	const Bytes in(data);
+	const u8* d = in.p;
+	const char* truncated = "Module is truncated";
+
+	if (song_cur < 0 || song_cur > MAX_SONGS) return fail(message, "Invalid song number");
+	if (!in.match(0, "IMPM")) return fail(message, "Not an Impulse Tracker module");
+	if (!in.has(0, it::HEADER)) return fail(message, truncated);
+
+	const int orders = rd_word_lh(d + 0x20), ins_all = rd_word_lh(d + 0x22), smp_all = rd_word_lh(d + 0x24),
+	          pat_all = rd_word_lh(d + 0x26);
+	const int format = rd_word_lh(d + 0x2a), flags = rd_word_lh(d + 0x2c), special = rd_word_lh(d + 0x2e);
+	const bool use_instruments = (flags & 4) != 0;
+	int speed = d[0x32], bpm = d[0x33];
+	if (speed < 1) speed = 6;
+	if (bpm < 32) bpm = 125;
+
+	const long long ins_table = it::HEADER + orders, smp_table = ins_table + 4LL * ins_all, pat_table = smp_table + 4LL * smp_all;
+	if (!in.has(pat_table, 4LL * pat_all)) return fail(message, truncated);
+	if (!orders) return fail(message, "Module should have at least one order position");
+
+	// the song goes over a song in use with the same name, else at song_cur
+	const std::string name = trim(c_string(in, 4, 26));
+	std::vector<int> slots, songs_replaced;
+	{
+		int slot = song_named(m, name);
+		if (slot >= 0) songs_replaced.push_back(slot);
+		else slot = song_cur;
+		if (slot >= MAX_SONGS) return fail(message, "There is no free song slot after the last song in use.");
+		slots.push_back(slot);
+	}
+	std::vector<Song> out(1);
+	Song* s = &out[0];
+	s->name = name;
+
+	// the channels that have echo when the song starts, bit n for channel n+1
+	int echo_start = 0;
+
+	if (special & 1) {
+		const long long length = rd_word_lh(d + 0x36), offset = (unsigned)rd_dword_lh(d + 0x38);
+		if (in.has(offset, length)) s->echo = it::read_echo(std::string((const char*)d + offset, (size_t)length), echo_start);
+	}
+
+	// Each instrument's defaults: its sample is the one its keyboard plays
+	// for C-5, or, in a module without instruments, the sample itself.
+	std::vector<XmDefaults> defaults((size_t)(use_instruments ? ins_all : smp_all));
+	std::vector<long long> sample_of(defaults.size(), -1);  // header offsets
+	std::vector<double> gain(defaults.size(), 1.0);
+	std::vector<std::string> ins_name(defaults.size());
+	for (size_t k = 0; k < defaults.size(); ++k) {
+		XmDefaults& def = defaults[k];
+		def.pan = -1;
+		int sample = (int)k + 1;
+		if (use_instruments) {
+			const long long h = (unsigned)rd_dword_lh(d + ins_table + 4 * (long long)k);
+			if (!in.has(h, 0x40 + 240) || !in.match(h, "IMPI")) continue;
+			const u8* i = d + h;
+			sample = i[0x40 + 60 * 2 + 1];
+			ins_name[k] = trim(c_string(in, h + 0x20, 26));
+			if (format >= 0x200 && in.has(h, 0x130 + 82 * 2)) {
+				def.fadeout = rd_word_lh(i + 0x14) * 32;  // of 1024 a tick, as FT2's of 32768
+				gain[k] = std::min<int>(i[0x18], 128) / 128.0;
+				if (!(i[0x19] & 0x80)) def.pan = std::min(i[0x19] * 4, 255);
+				def.vol_env = it::read_envelope(i + 0x130, 0);
+				def.pan_env = it::read_envelope(i + 0x130 + 82, 32);
+			}
+		}
+		if (sample < 1 || sample > smp_all) continue;
+		const long long h = (unsigned)rd_dword_lh(d + smp_table + 4 * (long long)(sample - 1));
+		if (!in.has(h, 0x50) || !in.match(h, "IMPS")) continue;
+		sample_of[k] = h;
+		def.vol = (int)std::lround(std::min<int>(d[h + 0x13], 64) * (std::min<int>(d[h + 0x11], 64) / 64.0) * gain[k]);
+		if (d[h + 0x2f] & 0x80) def.pan = std::min((d[h + 0x2f] & 0x7f) * 4, 255);
+	}
+
+	std::vector<XmChannel> chs(CHANNELS);
+	std::vector<it::Memory> memory(CHANNELS);
+	for (int chn = 0; chn < CHANNELS; ++chn) {
+		const int pan = d[0x40 + chn] & 0x7f;
+		if (pan <= 64) chs[(size_t)chn].pan = std::min(pan * 4, 255);
+		chs[(size_t)chn].chvol = std::min<int>(d[0x80 + chn], 64);
+	}
+
+	std::map<std::string, int> skipped;
+	int gvol = std::min<int>(d[0x30], 128) / 2, gvol_slide = 0;
+	int dst_row = 0, speed_prev = -1, loop_row = -1, channels_used = 0;
+	std::vector<int> order_row((size_t)orders, -1);
+
+	// The orders are followed as Bxx and Cxx send them, each imported once;
+	// going back to one already imported is where the song loops.
+	int ord = 0, start_row = 0;
+	while (ord < orders && dst_row < MAX_ROWS) {
+		const int ptn = d[it::HEADER + ord];
+		if (ptn == 255) break;  // the end of the song
+		if (ptn == 254) {       // a separator
+			++ord;
+			continue;
+		}
+		if (order_row[(size_t)ord] >= 0) {  // been here: the song loops
+			loop_row = order_row[(size_t)ord];
+			break;
+		}
+		order_row[(size_t)ord] = dst_row;
+		s->row_mut(dst_row).marker = true;
+
+		// a pattern that isn't in the file is 64 empty rows
+		long long pp = ptn < pat_all ? (unsigned)rd_dword_lh(d + pat_table + 4 * (long long)ptn) : 0;
+		int rows = 64;
+		long long end = 0;
+		if (pp) {
+			if (!in.has(pp, 8)) return fail(message, truncated);
+			rows = rd_word_lh(d + pp + 2);
+			end = pp + 8 + rd_word_lh(d + pp);
+			pp += 8;
+			if (!in.has(pp, end - pp)) return fail(message, truncated);
+		}
+
+		// what the packed rows carry over from one to the next, for all 64 channels
+		int mask[64] = {};
+		it::Cell last[64];
+		int next = ord + 1, next_row = 0;
+
+		for (int row = 0; row < rows; ++row) {
+			it::Cell cells[64];
+			while (pp && pp < end) {
+				const int var = d[pp++];
+				if (!var) break;
+				const int chn = (var - 1) & 63;
+				auto byte = [&]() { return pp < end ? d[pp++] : 0; };
+				if (var & 0x80) mask[chn] = byte();
+				it::Cell& c = cells[chn];
+				it::Cell& l = last[chn];
+				if (mask[chn] & 0x01) l.note = byte();
+				if (mask[chn] & 0x02) l.ins = byte();
+				if (mask[chn] & 0x04) l.vol = byte();
+				if (mask[chn] & 0x08) {
+					l.cmd = byte();
+					l.param = byte();
+				}
+				if (mask[chn] & 0x11) c.note = l.note;
+				if (mask[chn] & 0x22) c.ins = l.ins;
+				if (mask[chn] & 0x44) c.vol = l.vol;
+				if (mask[chn] & 0x88) {
+					c.cmd = l.cmd;
+					c.param = l.param;
+				}
+				if (chn >= channels_used && (c.note >= 0 || c.cmd)) channels_used = chn + 1;
+			}
+
+			if (row < start_row) continue;  // a Cxx into this pattern skips these
+
+			// song-wide effects
+			int delay = 0, jump = -1, brk = -1, echo_all = -1;
+			for (const it::Cell& c : cells) {
+				const int p = c.param;
+				switch (c.cmd) {
+				case it::fx('A'): if (p) speed = p; break;
+				case it::fx('B'): jump = p; break;
+				case it::fx('C'): brk = p; break;
+				case it::fx('S'):
+					if ((p >> 4) == 0xe) delay = p & 15;
+					if (p == 0x03) echo_all = 0;
+					if (p == 0x04) echo_all = 1;
+					break;
+				case it::fx('T'): if (p >= 0x20) bpm = p; break;
+				case it::fx('V'): gvol = std::min(p, 128) / 2; break;
+				}
+			}
+			const int spd = std::max(speed, 1);
+			const int gvol_first = std::clamp(gvol, 0, 64);
+			int gvol_rate = 0;
+			for (const it::Cell& c : cells) {
+				if (c.cmd != it::fx('W')) continue;
+				if (c.param) gvol_slide = c.param;
+				const int hi = gvol_slide >> 4, lo = gvol_slide & 15;  // of 128
+				if (lo == 0) gvol_rate += (hi + 1) / 2;
+				else if (hi == 0) gvol_rate -= (lo + 1) / 2;
+			}
+			gvol = std::clamp(gvol_first + gvol_rate * (spd - 1) * (1 + delay), 0, 64);
+
+			XmRow r;
+			r.speed = spd;
+			r.bpm = bpm;
+			r.repeat = 1 + delay;
+			r.ticks = std::clamp((int)std::lround(spd * 2.5 * UPDATE_RATE_HZ / bpm * r.repeat), 1, 99);
+			r.gvol = gvol_first;
+			r.gvol_rate = gvol_rate;
+			if (r.ticks != speed_prev) {
+				speed_prev = r.ticks;
+				s->row_mut(dst_row).speed = r.ticks;
+			}
+
+			for (int chn = 0; chn < CHANNELS; ++chn) {
+				XmCell c = it::convert(cells[chn], memory[(size_t)chn], skipped);
+				if (c.echo < 0) c.echo = echo_all;
+				if (c.echo < 0 && dst_row == 0 && ((echo_start >> chn) & 1)) c.echo = 1;  // EON's, on the first row
+				xm_convert_cell(c, r, defaults, samples, chs[(size_t)chn], s->row_mut(dst_row).chn[chn], skipped);
+			}
+
+			if (++dst_row >= MAX_ROWS) break;
+
+			if (jump >= 0 || brk >= 0) {
+				if (jump >= 0) next = jump;
+				next_row = brk >= 0 ? brk : 0;
+				break;
+			}
+		}
+
+		ord = next;
+		start_row = next_row;
+	}
+
+	if (loop_row >= 0) s->loop_start = loop_row;
+	if (dst_row < MAX_ROWS) s->row_mut(dst_row).marker = true;
+	s->length = dst_row;
+
+	std::vector<XmSample> imported;
+	if (samples) {
+		for (size_t k = 0; k < sample_of.size() && k < (size_t)MAX_INSTRUMENTS; ++k) {
+			Instrument ins;
+			if (sample_of[k] < 0 || !it::read_sample(in, sample_of[k], gain[k], ins)) continue;
+			if (!ins_name[k].empty()) ins.name = ins_name[k];
+			if (ins.name.empty()) ins.name = "it " + std::to_string(k + 1);
+			imported.push_back({(int)k, std::move(ins)});
 		}
 	}
 
-	return ok(message);
+	return store_import(m, out, slots, songs_replaced, samples, imported, skipped, channels_used, "IT", message, info);
 }
 
 // ---------------------------------------------------------------------------

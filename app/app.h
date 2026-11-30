@@ -62,7 +62,7 @@ private:
 
 	// --- file dialogs: SDL calls back on any thread, results run in frame() ---
 	enum class FileDialog { OPEN, SAVE, SAVE_AND_EXPORT, EXPORT_DIR, EXPORT_SPC, IMPORT_WAV, LOAD_INSTRUMENT,
-		SAVE_INSTRUMENT, EXTRACT_WAV, IMPORT_XM_SONG, IMPORT_XM_EFFECTS, IMPORT_MIDI, IMPORT_FTM, IMPORT_BANK };
+		SAVE_INSTRUMENT, EXTRACT_WAV, IMPORT_XM_SONG, IMPORT_XM_EFFECTS, IMPORT_IT, IMPORT_MIDI, IMPORT_FTM, IMPORT_BANK };
 	void show_file_dialog(FileDialog kind);
 	void file_dialog_done(FileDialog kind, std::vector<std::string> paths);
 	static void SDLCALL file_dialog_callback(void* userdata, const char* const* filelist, int filter);
@@ -193,7 +193,7 @@ private:
 	Tab tab_request_ = TAB_SONG;
 	bool tab_requested_ = true;
 	bool quit_ = false;
-	bool xm_samples_ = true;  // Import from XM also brings in the samples
+	bool xm_samples_ = true;  // Import from XM and IT also brings in the samples
 
 	// memory statistics, recompiled shortly after the last change
 	void mark_dirty();
