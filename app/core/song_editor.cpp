@@ -498,6 +498,17 @@ bool SongEditor::type_effect(char letter)
 	return true;
 }
 
+bool SongEditor::set_effect(char letter)
+{
+	if (letter) return type_effect(letter);
+	if (col_cur < 2 || (col_cur - 2) % 5 != 3) return false;
+	set_undo();
+	NoteField& n = cell(row_cur, (col_cur - 2) / 5);
+	n.effect = 0;
+	n.value = 255;
+	return true;
+}
+
 bool SongEditor::delete_at_cursor()
 {
 	if (col_cur == 0) return false;

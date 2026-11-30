@@ -93,6 +93,8 @@ public:
 	void enter_note(int note);  // the caller previews the row before the cursor moves
 	bool type_digit(int digit);  // in the current column; false if it does nothing there
 	bool type_effect(char letter);
+	// At the cursor, on an effect letter: sets it, or with 0 clears the effect and its value.
+	bool set_effect(char letter);
 	bool delete_at_cursor();  // Delete key on a single cell
 	void delete_shift();      // Backspace
 	void insert_shift();      // Insert

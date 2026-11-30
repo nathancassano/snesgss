@@ -429,6 +429,14 @@ void App::draw_song_view()
 					ed.col_cur_prev = -1;
 					dragging_ = true;
 				}
+			} else {  // right click on an effect or its value: the effects to pick from
+				const int col = COLUMN_AT[mcol];
+				const int row = pattern_screen_to_row(mline - 1);
+				if (col >= 2 && (col - 2) % 5 >= 3 && row >= 0 && row < MAX_ROWS && !ed.column_locked(col)) {
+					ed.move_cursor(row, col - ((col - 2) % 5 - 3), false);  // onto the effect letter
+					ed.col_cur_prev = -1;
+					ImGui::OpenPopup("effect menu");
+				}
 			}
 		}
 		if (left && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) double_click_pending_ = true;
@@ -467,6 +475,34 @@ void App::draw_song_view()
 	}
 
 	if (hovered && ImGui::GetIO().MouseWheel != 0.0f) ed.move_row(-(int)ImGui::GetIO().MouseWheel);
+
+	// the effect menu, for the cell the right click put the cursor on
+	ImGui::PushFont(ui_font_, 0.0f);
+	if (ImGui::BeginPopup("effect menu")) {
+		static const struct {
+			char letter;
+			const char* text;
+		} effects[] = {
+			{'T', "Txx  Detune"},
+			{'U', "Uxx  Slide up"},
+			{'D', "Dxx  Slide down"},
+			{'P', "Pxx  Portamento (99 is legato)"},
+			{'S', "Sxx  Pan, 00 left, 50 center, 99 right"},
+			{'V', "Vxy  Vibrato, speed x, depth y"},
+			{'E', "Exx  Echo, 00 off, 01 on"},
+			{'R', "R..  Repeat the previous section"},
+		};
+		const bool on_effect = ed.col_cur >= 2 && (ed.col_cur - 2) % 5 == 3;
+		const int current = on_effect ? s.row(ed.row_cur).chn[(ed.col_cur - 2) / 5].effect : 0;
+		for (const auto& e : effects) {
+			const bool usable = !(e.letter == 'E' && s.effect);  // sound effects have no echo
+			if (ImGui::MenuItem(e.text, nullptr, current == e.letter, usable) && on_effect && ed.set_effect(e.letter)) mark_dirty();
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("None", nullptr, false, current != 0) && on_effect && ed.set_effect(0)) mark_dirty();
+		ImGui::EndPopup();
+	}
+	ImGui::PopFont();
 
 	draw_pattern_scrollbar(ImVec2(origin.x + avail.x - sb_w, origin.y + char_h_), ImVec2(sb_w, avail.y - char_h_));
 
